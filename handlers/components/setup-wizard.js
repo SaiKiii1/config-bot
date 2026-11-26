@@ -47,6 +47,8 @@ export async function handleSetupWizardAction(req, res, action, p, ctx) {
       const cfg = {
         userId: d.userId,
         guildId: d.guildId,
+        targetGuildId: d.targetGuildId || null,
+        targetGuildName: d.targetGuildName || null,
         name: d.name,
         channelId: d.channelId,
         text: d.text,
@@ -72,7 +74,7 @@ export async function handleSetupWizardAction(req, res, action, p, ctx) {
         content: '',
         embeds: [{
           color: COLOR.green,
-          title: `🚀 Task “${d.name}” Initialized!`,
+          title: `🚀 Task '${d.name}' Initialized!`,
           description: `Card registered in <#${controllerId}>.`,
         }],
         components: [],
