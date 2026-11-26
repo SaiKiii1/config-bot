@@ -46,6 +46,10 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
   if (result.error) return ephemeral(res, `⚠️ ${result.error}`);
 
   target[field] = result.value;
+  if (field === 'channelId') {
+    target.targetGuildId = result.targetGuildId || null;
+    target.targetGuildName = result.targetGuildName || null;
+  }
   saveStore(store);
 
   if (mode === 'draft') {
