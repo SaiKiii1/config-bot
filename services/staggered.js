@@ -2,6 +2,7 @@
 import { DEFAULT_STAGGER_SEC } from '../config/constants.js';
 import { DiscordRequest } from '../utils/discord.js';
 import { startRunner } from './runner.js';
+import { syncControllerSummary } from './controller.js';
 
 const staggeredTimers = new Map();
 const completionTimers = new Map();
@@ -177,6 +178,7 @@ async function executeStaggeredRound(rolloutKey, store, saveStore, refreshCardCa
     delete store.staggered[rolloutKey];
     clearStaggeredTimer(rolloutKey);
     saveStore(store);
+    syncControllerSummary(snapshot.guildId, snapshot.userId, store, saveStore).catch(() => {});
 
     const summaryHandle = setTimeout(() => {
       completionTimers.delete(rolloutKey);
@@ -246,6 +248,7 @@ export function startStaggeredRollout({
 
   store.staggered[rolloutKey] = schedule;
   saveStore(store);
+  syncControllerSummary(guildId, userId, store, saveStore).catch(() => {});
 
   armStaggeredTimer(rolloutKey, 0, store, saveStore, refreshCardCallback);
   return schedule;
@@ -260,6 +263,7 @@ export function cancelStaggeredRollout(guildId, userId, store, saveStore) {
 
   delete store.staggered[rolloutKey];
   saveStore(store);
+  syncControllerSummary(guildId, userId, store, saveStore).catch(() => {});
   return existing;
 }
 
