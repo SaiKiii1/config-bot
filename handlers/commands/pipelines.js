@@ -21,19 +21,32 @@ export function handleListConfigs(req, res, ctx) {
     return notice(res, COLOR.blurple, '📭 Zero Pipelines Active', 'Run `/add-config` to provision your first automation channel.');
   }
 
-  const ctrl = store.users[`${guildId}:${user.id}`]?.controllerChannelId;
+  const ctrl = store.users?.[`${guildId}:${user.id}`]?.controllerChannelId;
   const maxConfigs = getMaxConfigs(user.id, store);
   const limitLabel = maxConfigs === Infinity ? '∞' : maxConfigs;
+
+  const visible = mine.slice(0, 24);
+  const fields = visible.map(([cfgId, c]) => {
+    const safeName = String(c?.name || 'Unnamed').replace(/[\uD800-\uDFFF]/g, '').slice(0, 80);
+    return {
+      name: `${c?.running ? '🟢' : '🔴'} ${safeName} (\`${cfgId}\`)`,
+      value: `Dest: ${c?.channelId ? `<#${c.channelId}>` : '`Unset`'} · Dispatches: \`${c?.sent ?? 0}\``,
+    };
+  });
+
+  if (mine.length > 24) {
+    fields.push({
+      name: `➕ ${mine.length - 24} More Pipeline(s)`,
+      value: ctrl ? `View all cards in <#${ctrl}>.` : 'Run `/controller` to view all cards.',
+    });
+  }
 
   return reply(res, {
     embeds: [{
       color: COLOR.blurple,
       title: `📋 Configuration Registry (${mine.length}/${limitLabel})`,
       description: ctrl ? `Manage active pipelines in <#${ctrl}>.` : undefined,
-      fields: mine.map(([cfgId, c]) => ({
-        name: `${c.running ? '🟢' : '🔴'} ${c.name.slice(0, 180)} (\`${cfgId}\`)`,
-        value: `Dest: <#${c.channelId}> · Dispatches: \`${c.sent ?? 0}\``,
-      })),
+      fields,
     }],
   });
 }
@@ -384,7 +397,7 @@ export async function handleImportConfigs(req, res, ctx) {
           `• **Imported:** **${importedCount}** pipeline(s)\n` +
           (skippedCount > 0 ? `• **Skipped (Invalid fields):** **${skippedCount}**\n` : '') +
           `• **Command Center:** <#${controllerId}>\n\n` +
-          `🔒 *All restored pipelines default to a paused state—use \`/start-staggered\` when ready.*`,
+          `🔒 *All restored pipelines default to a paused state — use \`/start-staggered\` when ready.*`,
         timestamp: new Date().toISOString(),
       }],
     });
@@ -462,7 +475,7 @@ export function handleStartStaggered(req, res, ctx) {
       `🚀 **Staggered Launch Initiated (Saved to Database)!**\n` +
       `Activating **${configIds.length}** pipeline(s) in **${orderLabel}** order with a **${delaySecs}-second** gap between each.\n` +
       `⏱️ **Estimated Completion:** <t:${estFinishUnix}:R>\n` +
-      `🛡️ *Progress is persisted automatically—even if the server restarts mid-rollout, remaining rounds will resume on schedule.*\n` +
+      `🛡️ *Progress is persisted automatically — even if the server restarts mid-rollout, remaining rounds will resume on schedule.*\n` +
       `*(Use \`/cancel-staggered\` at any time to stop the rollout.)*`,
   });
 }
@@ -492,7 +505,7 @@ export async function handleDuplicateConfig(req, res, ctx) {
     return notice(
       res,
       COLOR.red,
-      '🚫 Authorization Blocked',
+      '🔒 Authorization Blocked',
       'Security policy requires a registered user credential before duplicating pipelines.\n\n👉 Run `/add-token register` first.'
     );
   }
@@ -606,8 +619,8 @@ export async function handleDuplicateConfig(req, res, ctx) {
           `Cloned **\`${sourceCfg.name}\`** (\`${sourceId}\`) into **\`${clonedName}\`** (\`${newCfgId}\`).\n\n` +
           `📍 **New Target:** <#${newChannelId}>\n` +
           `⏱️ **Interval:** Every ${sourceCfg.delay}s\n` +
-          `📂 **Command Center:** <#${controllerId}>\n` +
-          `🔒 *Created in a paused state—press Execute on the card or run \`/start-staggered\` when ready.*`,
+          `📋 **Command Center:** <#${controllerId}>\n` +
+          `🔒 *Created in a paused state — press Execute on the card or run \`/start-staggered\` when ready.*`,
         timestamp: new Date().toISOString(),
       }],
     });
@@ -631,7 +644,7 @@ export async function handleAddConfig(req, res, ctx) {
     return notice(
       res,
       COLOR.red,
-      '🚫 Authorization Blocked',
+      '🔒 Authorization Blocked',
       'Security policy requires a registered user credential before provisioning pipelines.\n\n👉 Run `/add-token register` first.'
     );
   }
