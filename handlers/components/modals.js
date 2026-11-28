@@ -1,5 +1,6 @@
 // handlers/components/modals.js
 import { InteractionResponseType } from 'discord-interactions';
+import { MAX_PIPELINES_PER_CHANNEL } from '../../config/constants.js';
 import { ephemeral, notYours } from '../../ui/primitives.js';
 import { encryptCredential, redactToken } from '../../utils/crypto.js';
 import { startRunner } from '../../services/runner.js';
@@ -16,7 +17,7 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
 
   if (user.id !== ADMIN_ID) {
     if (!access || (access.expiresAt !== 'permanent' && now > access.expiresAt)) {
-      return ephemeral(res, '🚫 Clearance Required: Your security clearance has expired or been revoked.');
+      return ephemeral(res, '🔒 Clearance Required: Your security clearance has expired or been revoked.');
     }
   }
 
@@ -38,7 +39,7 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
     if (guildId) {
       try {
         const controllerId = await ensureController(guildId, user, store, saveStore);
-        controllerNote = `\n📂 **Command Center Ready:** <#${controllerId}>\n👉 Run \`/add-config name:MyPipeline\` next to create your first post!`;
+        controllerNote = `\n📋 **Command Center Ready:** <#${controllerId}>\n👉 Run \`/add-config name:MyPipeline\` next to create your first post!`;
       } catch {}
     }
 
@@ -58,6 +59,23 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
       ? parseDelay(values)
       : await validate(field, (values.value ?? '').trim(), target.guildId, user.id, store);
   if (result.error) return ephemeral(res, `⚠️ ${result.error}`);
+
+  if (field === 'channelId') {
+    const existingOnChannel = Object.entries(store.configs || {}).filter(
+      ([cfgId, c]) =>
+        c.userId === user.id &&
+        c.guildId === target.guildId &&
+        c.channelId === result.value &&
+        !(mode === 'cfg' && cfgId === id)
+    ).length;
+
+    if (existingOnChannel >= MAX_PIPELINES_PER_CHANNEL) {
+      return ephemeral(
+        res,
+        `⚠️ **Channel Limit Reached**: You already have **${existingOnChannel}/${MAX_PIPELINES_PER_CHANNEL}** pipeline(s) targeting <#${result.value}>.`
+      );
+    }
+  }
 
   target[field] = result.value;
   if (field === 'channelId') {
