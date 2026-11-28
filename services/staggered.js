@@ -1,6 +1,7 @@
 // services/staggered.js
 import { DEFAULT_STAGGER_SEC } from '../config/constants.js';
 import { DiscordRequest } from '../utils/discord.js';
+import { decryptCredential } from '../utils/crypto.js';
 import { startRunner } from './runner.js';
 import { syncControllerSummary } from './controller.js';
 
@@ -33,6 +34,7 @@ function armStaggeredTimer(rolloutKey, delayMs, store, saveStore, refreshCardCal
 
 async function sendStaggeredCompletionSummary(snapshot, store) {
   const { rolloutKey, guildId, userId, launchedIds, baselineStats, createdAt, totalRounds } = snapshot;
+  if (!launchedIds || launchedIds.length === 0) return;
 
   const controllerChannelId =
     store.users?.[rolloutKey]?.controllerChannelId ||
@@ -65,6 +67,7 @@ async function sendStaggeredCompletionSummary(snapshot, store) {
   }
 
   const totalLaunched = launchedIds.length;
+  const effectiveTotal = Math.max(totalLaunched, totalRounds || totalLaunched);
   const elapsedSec = Math.max(1, Math.round((Date.now() - createdAt) / 1000));
   const mins = Math.floor(elapsedSec / 60);
   const secs = elapsedSec % 60;
@@ -74,7 +77,7 @@ async function sendStaggeredCompletionSummary(snapshot, store) {
     failedItems.length === 0 ? 0x57f287 : sentCount > 0 ? 0xfee75c : 0xed4245;
 
   const fields = [
-    { name: '🚀 Pipelines Launched', value: `**${totalLaunched}/${totalRounds}**`, inline: true },
+    { name: '🚀 Pipelines Launched', value: `**${totalLaunched}/${effectiveTotal}**`, inline: true },
     { name: '✅ Initial Send OK', value: `**${sentCount}**`, inline: true },
     { name: '❌ Failed / Issues', value: `**${failedItems.length}**`, inline: true },
     { name: '⏱ Total Rollout Time', value: `\`${durationText}\``, inline: true },
@@ -132,17 +135,39 @@ async function executeStaggeredRound(rolloutKey, store, saveStore, refreshCardCa
     return;
   }
 
+  // Abort cleanly if user's token was removed or pass expired/revoked mid-rollout
+  const ADMIN_ID = process.env.ADMIN_ID;
+  const access = store.access?.[schedule.userId];
+  const hasClearance =
+    schedule.userId === ADMIN_ID ||
+    (access && (access.expiresAt === 'permanent' || Date.now() <= access.expiresAt));
+
+  const userCreds = store.credentials?.[schedule.userId];
+  const firstKey = userCreds ? Object.keys(userCreds)[0] : null;
+  const activeToken = firstKey ? decryptCredential(userCreds[firstKey].encrypted) : null;
+
+  if (!hasClearance || !activeToken) {
+    console.warn(`[Staggered] Aborting rollout ${rolloutKey}: missing token or expired clearance.`);
+    delete store.staggered[rolloutKey];
+    clearStaggeredTimer(rolloutKey);
+    saveStore(store);
+    syncControllerSummary(schedule.guildId, schedule.userId, store, saveStore).catch(() => {});
+    return;
+  }
+
   schedule.launchedConfigIds ??= [];
   let pendingIds = Array.isArray(schedule.pendingConfigIds) ? [...schedule.pendingConfigIds] : [];
   let nextCfgId = null;
 
   while (pendingIds.length > 0) {
     const candidateId = pendingIds.shift();
-    const candidateCfg = store.configs[candidateId];
+    const candidateCfg = store.configs?.[candidateId];
     if (candidateCfg && !candidateCfg.running) {
       nextCfgId = candidateId;
       break;
     }
+    // Adjust totalRounds downward if a queued card was deleted or manually started mid-rollout
+    schedule.totalRounds = Math.max(schedule.currentRound ?? 0, (schedule.totalRounds || 1) - 1);
   }
 
   if (nextCfgId) {
@@ -180,13 +205,15 @@ async function executeStaggeredRound(rolloutKey, store, saveStore, refreshCardCa
     saveStore(store);
     syncControllerSummary(snapshot.guildId, snapshot.userId, store, saveStore).catch(() => {});
 
-    const summaryHandle = setTimeout(() => {
-      completionTimers.delete(rolloutKey);
-      sendStaggeredCompletionSummary(snapshot, store).catch((err) => {
-        console.error(`[Staggered] Summary error for ${rolloutKey}:`, err.message);
-      });
-    }, 8500);
-    completionTimers.set(rolloutKey, summaryHandle);
+    if (snapshot.launchedIds.length > 0) {
+      const summaryHandle = setTimeout(() => {
+        completionTimers.delete(rolloutKey);
+        sendStaggeredCompletionSummary(snapshot, store).catch((err) => {
+          console.error(`[Staggered] Summary error for ${rolloutKey}:`, err.message);
+        });
+      }, 8500);
+      completionTimers.set(rolloutKey, summaryHandle);
+    }
   } else {
     schedule.pendingConfigIds = pendingIds;
     schedule.nextRunAt = nextRunAt;
@@ -211,7 +238,7 @@ export function startStaggeredRollout({
   store.staggered ??= {};
   store.users ??= {};
   const rolloutKey = `${guildId}:${userId}`;
-  const cleanDelaySec = Math.max(1, Number(delaySeconds || DEFAULT_STAGGER_SEC || 20));
+  const cleanDelaySec = Math.max(5, Number(delaySeconds || DEFAULT_STAGGER_SEC || 20));
   const delayMs = cleanDelaySec * 1000;
 
   store.users[rolloutKey] = {
