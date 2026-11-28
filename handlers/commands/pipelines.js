@@ -1,6 +1,6 @@
 // handlers/commands/pipelines.js
 import { InteractionResponseType, InteractionResponseFlags } from 'discord-interactions';
-import { COLOR, MAX_OPEN_SETUPS, getMaxConfigs } from '../../config/constants.js';
+import { COLOR, MAX_OPEN_SETUPS, MAX_PIPELINES_PER_CHANNEL, getMaxConfigs } from '../../config/constants.js';
 import { row, btn, reply, ephemeral, notice, fmtDelay } from '../../ui/primitives.js';
 import { DiscordRequest, privateOverwrites } from '../../utils/discord.js';
 import { decryptCredential } from '../../utils/crypto.js';
@@ -8,11 +8,15 @@ import { slug, previewSpintax } from '../../utils/validators.js';
 import { getUserClient } from '../../client-manager.js';
 import { syncControllerSummary } from '../../services/controller.js';
 import {
+  startRunner,
   stopAllRunnersForUser,
   stopRunner,
   startStaggeredRollout,
   cancelStaggeredRollout,
 } from '../../services/runner.js';
+
+// Per-user concurrency lock to prevent rapid double-submit quota race conditions
+const inFlightUserOps = new Set();
 
 export function handleListConfigs(req, res, ctx) {
   const { user, guildId, store, mineOf } = ctx;
@@ -62,7 +66,7 @@ export function handleDeleteAllConfigs(req, res, ctx) {
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
     data: {
       content: `⚠️ **Danger Zone**: Are you sure you want to permanently delete **all ${mine.length}** of your configuration pipelines and their controller cards?`,
-      flags: 64,
+      flags: InteractionResponseFlags.EPHEMERAL,
       components: [
         row(
           btn(`confirm_delete_all:${guildId}`, 'Yes, Delete All', 4),
@@ -105,7 +109,7 @@ export function handlePauseErrors(req, res, ctx) {
   }
 
   for (const [cfgId, c] of erroredRunning) {
-    stopRunner(cfgId, store);
+    stopRunner(cfgId);
     c.running = false;
     c.startedAt = null;
     refreshCard(cfgId).catch(() => {});
@@ -150,15 +154,19 @@ export function handleEditDelayAll(req, res, ctx) {
 
   for (const [cfgId, c] of targets) {
     c.delay = newSeconds;
+    if (c.running) {
+      startRunner(cfgId, false, store, saveStore, refreshCard);
+    }
     refreshCard(cfgId).catch(() => {});
   }
   saveStore(store);
+  syncControllerSummary(guildId, user.id, store, saveStore).catch(() => {});
 
   return notice(
     res,
     COLOR.green,
     '⏱️ Bulk Interval Updated',
-    `Updated **${targets.length}** ${scope === 'paused' ? 'paused ' : ''}pipeline(s) to dispatch every **${fmtDelay(newSeconds)}** (\`${newSeconds}s\`).\n*Running pipelines will apply the new interval on their next cycle.*`
+    `Updated **${targets.length}** ${scope === 'paused' ? 'paused ' : ''}pipeline(s) to dispatch every **${fmtDelay(newSeconds)}** (\`${newSeconds}s\`).\n*Running timers have been rescheduled immediately.*`
   );
 }
 
@@ -174,7 +182,7 @@ export function handlePreviewSpintax(req, res, ctx) {
     const matched = mineOf(guildId, user.id).find(
       ([cfgId, c]) =>
         cfgId === sourceQuery ||
-        cfgId.startsWith(sourceQuery) ||
+        (sourceQuery.length >= 3 && cfgId.startsWith(sourceQuery)) ||
         c.name.toLowerCase() === sourceQuery.toLowerCase()
     );
     if (!matched) {
@@ -198,13 +206,17 @@ export function handlePreviewSpintax(req, res, ctx) {
     (_, i) => `**Sample ${i + 1}:**\n> ${previewSpintax(rawTemplate).slice(0, 420)}`
   );
 
-  return reply(res, {
-    embeds: [{
-      color: COLOR.blurple,
-      title: `🎲 Spintax Dry-Run Preview — ${label}`,
-      description: samples.join('\n\n'),
-      footer: { text: 'Dry-run only • No messages were sent to any channel' },
-    }],
+  return res.send({
+    type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+    data: {
+      flags: InteractionResponseFlags.EPHEMERAL,
+      embeds: [{
+        color: COLOR.blurple,
+        title: `🎲 Spintax Dry-Run Preview — ${label}`,
+        description: samples.join('\n\n'),
+        footer: { text: 'Private dry-run preview • No messages were sent to any channel' },
+      }],
+    },
   });
 }
 
@@ -233,6 +245,7 @@ export async function handleExportConfigs(req, res, ctx) {
     configs: mine.map(([, c]) => ({
       name: c.name,
       channelId: c.channelId,
+      targetGuildName: c.targetGuildName || null,
       text: c.text,
       delay: c.delay,
     })),
@@ -279,6 +292,23 @@ export async function handleExportConfigs(req, res, ctx) {
 export async function handleImportConfigs(req, res, ctx) {
   const { user, guildId, options, token, store, saveStore, mineOf, ensureController, repostCards, editOriginal } = ctx;
 
+  if (inFlightUserOps.has(user.id)) {
+    return ephemeral(res, '⏳ Another pipeline operation is already in progress. Please wait a moment and try again.');
+  }
+
+  const userCreds = store.credentials[user.id];
+  const firstKey = userCreds ? Object.keys(userCreds)[0] : null;
+  const activeToken = firstKey ? decryptCredential(userCreds[firstKey].encrypted) : null;
+
+  if (!activeToken) {
+    return notice(
+      res,
+      COLOR.red,
+      '🔒 Authorization Blocked',
+      'Security policy requires a registered user credential before importing pipelines.\n\n👉 Run `/add-token register` first.'
+    );
+  }
+
   const attachmentId = options.find((o) => o.name === 'file')?.value;
   const rawJsonText = options.find((o) => o.name === 'json')?.value?.trim();
   const attachment = attachmentId ? req.body.data?.resolved?.attachments?.[attachmentId] : null;
@@ -287,12 +317,13 @@ export async function handleImportConfigs(req, res, ctx) {
     return ephemeral(res, '⚠️ Please attach a `.json` backup file (`file`) or paste the JSON payload (`json`).');
   }
 
-  res.send({
-    type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
-    data: { flags: InteractionResponseFlags.EPHEMERAL },
-  });
-
+  inFlightUserOps.add(user.id);
   try {
+    res.send({
+      type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+      data: { flags: InteractionResponseFlags.EPHEMERAL },
+    });
+
     let sourceText = rawJsonText;
     if (attachment) {
       if (attachment.size > 512 * 1024) {
@@ -318,7 +349,8 @@ export async function handleImportConfigs(req, res, ctx) {
     }
 
     const maxConfigs = getMaxConfigs(user.id, store);
-    const saved = mineOf(guildId, user.id).length;
+    const existingMine = mineOf(guildId, user.id);
+    const saved = existingMine.length;
     const open = Object.values(store.drafts || {}).filter((d) => d.userId === user.id && d.guildId === guildId).length;
     const availableSlots = maxConfigs === Infinity ? Infinity : Math.max(0, maxConfigs - (saved + open));
 
@@ -330,10 +362,22 @@ export async function handleImportConfigs(req, res, ctx) {
       });
     }
 
+    const client = await getUserClient(user.id, activeToken.trim());
     const controllerId = await ensureController(guildId, user, store, saveStore);
 
+    // Track per-channel pipeline count to prevent single-channel spam stacking
+    const channelCounts = new Map();
+    for (const [, existingCfg] of existingMine) {
+      if (existingCfg.channelId) {
+        channelCounts.set(existingCfg.channelId, (channelCounts.get(existingCfg.channelId) || 0) + 1);
+      }
+    }
+
+    const channelCache = new Map();
     let importedCount = 0;
-    let skippedCount = 0;
+    let skippedInvalid = 0;
+    let skippedChannelLimit = 0;
+    let skippedInaccessible = 0;
 
     for (const item of entries) {
       const name = String(item?.name || '').trim().slice(0, 50);
@@ -350,7 +394,28 @@ export async function handleImportConfigs(req, res, ctx) {
         delay < 5 ||
         delay > 86400
       ) {
-        skippedCount++;
+        skippedInvalid++;
+        continue;
+      }
+
+      if ((channelCounts.get(channelId) || 0) >= MAX_PIPELINES_PER_CHANNEL) {
+        skippedChannelLimit++;
+        continue;
+      }
+
+      let ch = channelCache.get(channelId);
+      if (ch === undefined) {
+        try {
+          const fetched = await client.channels.fetch(channelId);
+          ch = fetched && ['GUILD_TEXT', 'GUILD_NEWS'].includes(fetched.type) ? fetched : null;
+        } catch {
+          ch = null;
+        }
+        channelCache.set(channelId, ch);
+      }
+
+      if (!ch) {
+        skippedInaccessible++;
         continue;
       }
 
@@ -363,8 +428,8 @@ export async function handleImportConfigs(req, res, ctx) {
         userId: user.id,
         username: user.username,
         guildId,
-        targetGuildId: null,
-        targetGuildName: null,
+        targetGuildId: ch.guildId || ch.guild?.id || null,
+        targetGuildName: ch.guild?.name || item?.targetGuildName || null,
         controllerChannelId: controllerId,
         cardMessageId: null,
         name,
@@ -380,6 +445,7 @@ export async function handleImportConfigs(req, res, ctx) {
         errorHistory: [],
         createdAt: Date.now(),
       };
+      channelCounts.set(channelId, (channelCounts.get(channelId) || 0) + 1);
       importedCount++;
     }
 
@@ -388,6 +454,12 @@ export async function handleImportConfigs(req, res, ctx) {
       saveStore(store);
     }
 
+    const skipLines = [
+      skippedInvalid > 0 ? `• **Skipped (Invalid fields):** **${skippedInvalid}**` : '',
+      skippedInaccessible > 0 ? `• **Skipped (Inaccessible/Deleted channel):** **${skippedInaccessible}**` : '',
+      skippedChannelLimit > 0 ? `• **Skipped (Max ${MAX_PIPELINES_PER_CHANNEL} pipelines/channel):** **${skippedChannelLimit}**` : '',
+    ].filter(Boolean);
+
     await editOriginal(token, {
       content: '',
       embeds: [{
@@ -395,7 +467,7 @@ export async function handleImportConfigs(req, res, ctx) {
         title: importedCount > 0 ? '📥 Configuration Backup Restored' : '⚠️ No Valid Pipelines Imported',
         description:
           `• **Imported:** **${importedCount}** pipeline(s)\n` +
-          (skippedCount > 0 ? `• **Skipped (Invalid fields):** **${skippedCount}**\n` : '') +
+          (skipLines.length ? `${skipLines.join('\n')}\n` : '') +
           `• **Command Center:** <#${controllerId}>\n\n` +
           `🔒 *All restored pipelines default to a paused state — use \`/start-staggered\` when ready.*`,
         timestamp: new Date().toISOString(),
@@ -406,6 +478,8 @@ export async function handleImportConfigs(req, res, ctx) {
     await editOriginal(token, {
       content: `⚠️ **Import Failed**: ${err.message}`,
     }).catch(() => {});
+  } finally {
+    inFlightUserOps.delete(user.id);
   }
 }
 
@@ -420,6 +494,18 @@ export function handleStartStaggered(req, res, ctx) {
     return ephemeral(
       res,
       `⚠️ A staggered rollout is already in progress (**${existing.currentRound}/${existing.totalRounds}** launched, next round <t:${nextUnix}:R>). Run \`/cancel-staggered\` first if you want to abort and restart it.`
+    );
+  }
+
+  const userCreds = store.credentials[user.id];
+  const firstKey = userCreds ? Object.keys(userCreds)[0] : null;
+  const activeToken = firstKey ? decryptCredential(userCreds[firstKey].encrypted) : null;
+  if (!activeToken) {
+    return notice(
+      res,
+      COLOR.red,
+      '🔒 Authorization Blocked',
+      'Register a session token via `/add-token register` before starting a staggered rollout.'
     );
   }
 
@@ -448,7 +534,6 @@ export function handleStartStaggered(req, res, ctx) {
       })
       .map(([cfgId]) => cfgId);
   } else {
-    // Fisher-Yates shuffle (default: random)
     configIds = mine.map(([cfgId]) => cfgId);
     for (let i = configIds.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -497,6 +582,11 @@ export function handleCancelStaggered(req, res, ctx) {
 
 export async function handleDuplicateConfig(req, res, ctx) {
   const { user, guildId, options, token, store, saveStore, mineOf, ensureController, repostCards, editOriginal } = ctx;
+
+  if (inFlightUserOps.has(user.id)) {
+    return ephemeral(res, '⏳ Another pipeline operation is already in progress. Please wait a moment and try again.');
+  }
+
   const userCreds = store.credentials[user.id];
   const firstKey = userCreds ? Object.keys(userCreds)[0] : null;
   const activeToken = firstKey ? decryptCredential(userCreds[firstKey].encrypted) : null;
@@ -522,8 +612,17 @@ export async function handleDuplicateConfig(req, res, ctx) {
     return ephemeral(res, '⚠️ Invalid Channel ID format. Please provide a valid 17–20 digit Discord Channel Snowflake ID.');
   }
 
+  const mine = mineOf(guildId, user.id);
+  const sameChannelCount = mine.filter(([, cfg]) => cfg.channelId === newChannelId).length;
+  if (sameChannelCount >= MAX_PIPELINES_PER_CHANNEL) {
+    return ephemeral(
+      res,
+      `⚠️ **Channel Limit Reached**: You already have **${sameChannelCount}/${MAX_PIPELINES_PER_CHANNEL}** pipeline(s) targeting <#${newChannelId}>.`
+    );
+  }
+
   const maxConfigs = getMaxConfigs(user.id, store);
-  const saved = mineOf(guildId, user.id).length;
+  const saved = mine.length;
   const open = Object.values(store.drafts || {}).filter((d) => d.userId === user.id && d.guildId === guildId).length;
 
   if (saved + open >= maxConfigs) {
@@ -539,11 +638,10 @@ export async function handleDuplicateConfig(req, res, ctx) {
     );
   }
 
-  const mine = mineOf(guildId, user.id);
   const matched = mine.find(
     ([cfgId, cfg]) =>
       cfgId === sourceQuery ||
-      cfgId.startsWith(sourceQuery) ||
+      (sourceQuery.length >= 3 && cfgId.startsWith(sourceQuery)) ||
       cfg.name.toLowerCase() === sourceQuery.toLowerCase()
   );
 
@@ -558,6 +656,7 @@ export async function handleDuplicateConfig(req, res, ctx) {
 
   const [sourceId, sourceCfg] = matched;
 
+  inFlightUserOps.add(user.id);
   try {
     res.send({
       type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
@@ -574,6 +673,16 @@ export async function handleDuplicateConfig(req, res, ctx) {
           title: '⚠️ Invalid Target Channel',
           description: `Channel \`${newChannelId}\` is not a valid text channel.`,
         }],
+      });
+    }
+
+    // Re-check quota inside lock right before committing
+    const latestMine = mineOf(guildId, user.id);
+    const latestOpen = Object.values(store.drafts || {}).filter((d) => d.userId === user.id && d.guildId === guildId).length;
+    if (latestMine.length + latestOpen >= maxConfigs) {
+      return editOriginal(token, {
+        content: '',
+        embeds: [{ color: COLOR.red, title: '⚠️ Quota Exceeded', description: 'Configuration slot limit reached.' }],
       });
     }
 
@@ -634,11 +743,18 @@ export async function handleDuplicateConfig(req, res, ctx) {
       content: '',
       embeds: [{ color: COLOR.red, title: '⚠️ Duplication Failed', description: `Details: \`${errMsg}\`.` }],
     }).catch(() => {});
+  } finally {
+    inFlightUserOps.delete(user.id);
   }
 }
 
 export async function handleAddConfig(req, res, ctx) {
   const { user, guildId, options, token, store, saveStore, mineOf, ensureController, repostCards, setupPanel, editOriginal } = ctx;
+
+  if (inFlightUserOps.has(user.id)) {
+    return ephemeral(res, '⏳ Another pipeline operation is already in progress. Please wait a moment and try again.');
+  }
+
   const userTokens = Object.keys(store.credentials[user.id] || {});
   if (!userTokens.length) {
     return notice(
@@ -673,6 +789,7 @@ export async function handleAddConfig(req, res, ctx) {
     return notice(res, COLOR.red, '⚠️ Unfinished Setups', `Please complete or cancel your ${open} pending setup channels first.`);
   }
 
+  inFlightUserOps.add(user.id);
   try {
     res.send({
       type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
@@ -752,5 +869,7 @@ export async function handleAddConfig(req, res, ctx) {
         description: `Details: \`${err?.message || 'Unknown error'}\`. Verify bot channel creation permissions.`,
       }],
     }).catch(() => {});
+  } finally {
+    inFlightUserOps.delete(user.id);
   }
 }
