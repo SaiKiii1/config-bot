@@ -1,6 +1,6 @@
 // handlers/components/setup-wizard.js
 import { InteractionResponseType } from 'discord-interactions';
-import { COLOR } from '../../config/constants.js';
+import { COLOR, MAX_PIPELINES_PER_CHANNEL, getMaxConfigs } from '../../config/constants.js';
 import { ephemeral, notYours } from '../../ui/primitives.js';
 import { cardPanel } from '../../ui/panels.js';
 import { DiscordRequest } from '../../utils/discord.js';
@@ -40,6 +40,22 @@ export async function handleSetupWizardAction(req, res, action, p, ctx) {
     if (!d || d.userId !== user.id) return notYours(res);
     if (!(d.channelId && d.text && d.delay)) {
       return ephemeral(res, '⚠️ Incomplete telemetry: Fill all required parameters.');
+    }
+
+    const userConfigs = Object.values(store.configs || {}).filter(
+      (c) => c.userId === user.id && c.guildId === d.guildId
+    );
+    const maxConfigs = getMaxConfigs(user.id, store);
+    if (userConfigs.length >= maxConfigs) {
+      return ephemeral(res, `⚠️ **Quota Exceeded**: You have reached your limit of **${maxConfigs}** configuration(s).`);
+    }
+
+    const sameChannelCount = userConfigs.filter((c) => c.channelId === d.channelId).length;
+    if (sameChannelCount >= MAX_PIPELINES_PER_CHANNEL) {
+      return ephemeral(
+        res,
+        `⚠️ **Channel Limit Reached**: You already have **${sameChannelCount}/${MAX_PIPELINES_PER_CHANNEL}** pipeline(s) targeting <#${d.channelId}>.`
+      );
     }
 
     res.send({ type: InteractionResponseType.DEFERRED_UPDATE_MESSAGE });
