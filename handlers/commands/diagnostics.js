@@ -1,8 +1,10 @@
 // handlers/commands/diagnostics.js
 import { COLOR } from '../../config/constants.js';
-import { reply, ephemeral } from '../../ui/primitives.js';
+import { reply, ephemeral, notice, fmtDelay, unix, clip } from '../../ui/primitives.js';
 import { helpEmbed, adminHelpEmbed } from '../../ui/panels.js';
 import { DiscordRequest } from '../../utils/discord.js';
+import { previewSpintax } from '../../utils/validators.js';
+import { syncControllerSummary } from '../../services/controller.js';
 
 export function handleHelp(res, ctx) {
   return reply(res, { embeds: [helpEmbed(ctx.trialDays)] });
@@ -13,6 +15,80 @@ export function handleAdminHelp(req, res, ctx) {
     return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
   }
   return reply(res, { embeds: [adminHelpEmbed(ctx.trialDays)] });
+}
+
+export function handleInspectConfig(req, res, ctx) {
+  const { user, guildId, options, mineOf } = ctx;
+  const query = options.find((o) => o.name === 'source')?.value?.trim();
+  if (!query) {
+    return ephemeral(res, '⚠️ Please provide a Config ID or exact Config Name.');
+  }
+
+  const matched = mineOf(guildId, user.id).find(
+    ([cfgId, c]) =>
+      cfgId === query ||
+      cfgId.startsWith(query) ||
+      c.name.toLowerCase() === query.toLowerCase()
+  );
+
+  if (!matched) {
+    return notice(
+      res,
+      COLOR.amber,
+      '🔍 Configuration Not Found',
+      `Could not find any pipeline matching \`${query}\`. Check the 6-character ID on your card or run \`/list-configs\`.`
+    );
+  }
+
+  const [cfgId, c] = matched;
+  const sent = c.sent ?? 0;
+  const failed = c.failed ?? 0;
+  const totalAttempts = sent + failed;
+  const successRate = totalAttempts > 0 ? `${((sent / totalAttempts) * 100).toFixed(1)}%` : 'N/A';
+
+  const statusText = c.running
+    ? `🟢 **Running** (Started ${c.startedAt ? `<t:${unix(c.startedAt)}:R>` : 'recently'})`
+    : '🔴 **Paused**';
+
+  const serverInfo = c.targetGuildName
+    ? `${c.targetGuildName} (\`${c.targetGuildId}\`)`
+    : c.targetGuildId
+      ? `Server \`${c.targetGuildId}\``
+      : 'Not resolved yet';
+
+  const history = Array.isArray(c.errorHistory) ? c.errorHistory : [];
+  let errorSection = '✅ No recent dispatch errors recorded.';
+  if (history.length > 0) {
+    errorSection = history
+      .slice(0, 3)
+      .map((entry) => `• <t:${unix(entry.at)}:R> — ${entry.reason}`)
+      .join('\n');
+  } else if (c.lastError) {
+    errorSection = `• Current alert — ${c.lastError}`;
+  }
+
+  const sampleOutput = previewSpintax(c.text || '');
+  const lineCount = c.text ? c.text.split('\n').length : 0;
+
+  return reply(res, {
+    embeds: [{
+      color: c.lastError ? COLOR.amber : c.running ? COLOR.green : COLOR.blurple,
+      title: `🔍 Pipeline Inspector — ${c.name}`,
+      description: `**Config ID:** \`${cfgId}\` (Card ID: \`${cfgId.slice(0, 6)}\`)\n**State:** ${statusText}`,
+      fields: [
+        { name: '📍 Target Channel', value: `<#${c.channelId}>`, inline: true },
+        { name: '🌐 Target Server', value: serverInfo, inline: true },
+        { name: '⏱️ Cadence', value: `Every ${fmtDelay(c.delay)} (+4–8s jitter)`, inline: true },
+        { name: '📨 Delivery Metrics', value: `Sent: **${sent}** · Failed: **${failed}** · Rate: **${successRate}**`, inline: true },
+        { name: '🕒 Last Dispatch', value: c.lastSentAt ? `<t:${unix(c.lastSentAt)}:R>` : 'Never', inline: true },
+        { name: '📝 Template Size', value: `${lineCount} line(s) · ${(c.text || '').length} chars`, inline: true },
+        { name: '⚠️ Recent Error History (Last 3)', value: clip(errorSection, 1000), inline: false },
+        { name: '🎲 Live Spintax Sample', value: `> ${clip(sampleOutput, 400)}`, inline: false },
+      ],
+      footer: { text: 'AutomateX Telemetry Inspector • Read-Only Diagnostics' },
+      timestamp: new Date().toISOString(),
+    }],
+  });
 }
 
 export async function handleDiagnose(req, res, ctx) {
@@ -139,6 +215,7 @@ export async function handleController(req, res, ctx) {
   try {
     const controllerId = await ensureController(guildId, user, store, saveStore);
     const restored = await repostCards(guildId, user.id, controllerId);
+    await syncControllerSummary(guildId, user.id, store, saveStore);
     await editOriginal(token, {
       content:
         `📂 **Command Center Established**: <#${controllerId}>` +
