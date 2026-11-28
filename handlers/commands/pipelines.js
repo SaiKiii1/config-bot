@@ -6,6 +6,7 @@ import { DiscordRequest, privateOverwrites } from '../../utils/discord.js';
 import { decryptCredential } from '../../utils/crypto.js';
 import { slug, previewSpintax } from '../../utils/validators.js';
 import { getUserClient } from '../../client-manager.js';
+import { syncControllerSummary } from '../../services/controller.js';
 import {
   stopAllRunnersForUser,
   stopRunner,
@@ -71,6 +72,7 @@ export async function handleStopAll(req, res, ctx) {
   const stopped = stopAllRunnersForUser(guildId, user.id, store, saveStore);
 
   await Promise.allSettled(stopped.map(([id]) => refreshCard(id)));
+  syncControllerSummary(guildId, user.id, store, saveStore).catch(() => {});
 
   await editOriginal(token, {
     content: stopped.length
@@ -96,6 +98,7 @@ export function handlePauseErrors(req, res, ctx) {
     refreshCard(cfgId).catch(() => {});
   }
   saveStore(store);
+  syncControllerSummary(guildId, user.id, store, saveStore).catch(() => {});
 
   const preview = erroredRunning
     .slice(0, 10)
@@ -156,7 +159,10 @@ export function handlePreviewSpintax(req, res, ctx) {
 
   if (!rawTemplate && sourceQuery) {
     const matched = mineOf(guildId, user.id).find(
-      ([cfgId, c]) => cfgId === sourceQuery || c.name.toLowerCase() === sourceQuery.toLowerCase()
+      ([cfgId, c]) =>
+        cfgId === sourceQuery ||
+        cfgId.startsWith(sourceQuery) ||
+        c.name.toLowerCase() === sourceQuery.toLowerCase()
     );
     if (!matched) {
       return notice(
@@ -187,6 +193,207 @@ export function handlePreviewSpintax(req, res, ctx) {
       footer: { text: 'Dry-run only • No messages were sent to any channel' },
     }],
   });
+}
+
+export async function handleExportConfigs(req, res, ctx) {
+  const { user, guildId, token, mineOf, editOriginal } = ctx;
+  const mine = mineOf(guildId, user.id);
+
+  if (!mine.length) {
+    return notice(
+      res,
+      COLOR.amber,
+      '📭 Nothing to Export',
+      'You do not have any saved configuration pipelines to back up yet.'
+    );
+  }
+
+  res.send({
+    type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+    data: { flags: InteractionResponseFlags.EPHEMERAL },
+  });
+
+  const backupPayload = {
+    automatexBackup: 1,
+    exportedAt: new Date().toISOString(),
+    count: mine.length,
+    configs: mine.map(([, c]) => ({
+      name: c.name,
+      channelId: c.channelId,
+      text: c.text,
+      delay: c.delay,
+    })),
+  };
+
+  const jsonString = JSON.stringify(backupPayload, null, 2);
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = `automatex-backup-${dateTag}.json`;
+
+  const inlineSnippet =
+    jsonString.length <= 1500
+      ? `\n\n\`\`\`json\n${jsonString}\n\`\`\``
+      : '\n\n*(Download the attached `.json` file above and pass it to `/import-configs file:` to restore.)*';
+
+  try {
+    const form = new FormData();
+    form.append(
+      'payload_json',
+      JSON.stringify({
+        content:
+          `💾 **Configuration Backup Exported (${mine.length} pipeline(s))**\n` +
+          `🔒 *Account tokens are never included in backups.*` +
+          inlineSnippet,
+        attachments: [{ id: 0, filename }],
+      })
+    );
+    form.append('files[0]', new Blob([jsonString], { type: 'application/json' }), filename);
+
+    const response = await fetch(
+      `https://discord.com/api/v10/webhooks/${process.env.APP_ID}/${token}/messages/@original`,
+      { method: 'PATCH', body: form }
+    );
+    if (!response.ok) {
+      throw new Error(`Webhook upload failed: ${response.status}`);
+    }
+  } catch (err) {
+    console.error('[Export] Failed to upload backup file:', err.message);
+    await editOriginal(token, {
+      content: `⚠️ **Export Failed**: ${err.message}`,
+    }).catch(() => {});
+  }
+}
+
+export async function handleImportConfigs(req, res, ctx) {
+  const { user, guildId, options, token, store, saveStore, mineOf, ensureController, repostCards, editOriginal } = ctx;
+
+  const attachmentId = options.find((o) => o.name === 'file')?.value;
+  const rawJsonText = options.find((o) => o.name === 'json')?.value?.trim();
+  const attachment = attachmentId ? req.body.data?.resolved?.attachments?.[attachmentId] : null;
+
+  if (!attachment && !rawJsonText) {
+    return ephemeral(res, '⚠️ Please attach a `.json` backup file (`file`) or paste the JSON payload (`json`).');
+  }
+
+  res.send({
+    type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+    data: { flags: InteractionResponseFlags.EPHEMERAL },
+  });
+
+  try {
+    let sourceText = rawJsonText;
+    if (attachment) {
+      if (attachment.size > 512 * 1024) {
+        return editOriginal(token, { content: '⚠️ Backup file exceeds the 512 KB safety limit.' });
+      }
+      const fileRes = await fetch(attachment.url);
+      if (!fileRes.ok) {
+        return editOriginal(token, { content: `⚠️ Could not download attached file (${fileRes.status}).` });
+      }
+      sourceText = await fileRes.text();
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(sourceText);
+    } catch {
+      return editOriginal(token, { content: '⚠️ Invalid JSON format. Please provide a valid AutomateX backup file.' });
+    }
+
+    const entries = Array.isArray(parsed) ? parsed : parsed?.configs;
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return editOriginal(token, { content: '⚠️ Backup contains zero configuration entries.' });
+    }
+
+    const maxConfigs = getMaxConfigs(user.id, store);
+    const saved = mineOf(guildId, user.id).length;
+    const open = Object.values(store.drafts || {}).filter((d) => d.userId === user.id && d.guildId === guildId).length;
+    const availableSlots = maxConfigs === Infinity ? Infinity : Math.max(0, maxConfigs - (saved + open));
+
+    if (entries.length > availableSlots) {
+      const limitStr = maxConfigs === Infinity ? 'Unlimited' : maxConfigs;
+      return editOriginal(token, {
+        content:
+          `⚠️ **Quota Exceeded**: Backup contains **${entries.length}** pipeline(s), but you only have **${availableSlots}** free slot(s) remaining (Limit: **${limitStr}**).`,
+      });
+    }
+
+    const controllerId = await ensureController(guildId, user, store, saveStore);
+
+    let importedCount = 0;
+    let skippedCount = 0;
+
+    for (const item of entries) {
+      const name = String(item?.name || '').trim().slice(0, 50);
+      const channelId = String(item?.channelId || '').trim();
+      const text = String(item?.text || '');
+      const delay = Number(item?.delay || 0);
+
+      if (
+        !name ||
+        !/^\d{17,20}$/.test(channelId) ||
+        !text.trim() ||
+        text.length > 2000 ||
+        !Number.isFinite(delay) ||
+        delay < 5 ||
+        delay > 86400
+      ) {
+        skippedCount++;
+        continue;
+      }
+
+      let newCfgId = Math.random().toString(36).substring(2, 8);
+      while (store.configs[newCfgId]) {
+        newCfgId = Math.random().toString(36).substring(2, 8);
+      }
+
+      store.configs[newCfgId] = {
+        userId: user.id,
+        username: user.username,
+        guildId,
+        targetGuildId: null,
+        targetGuildName: null,
+        controllerChannelId: controllerId,
+        cardMessageId: null,
+        name,
+        channelId,
+        text,
+        delay: Math.round(delay),
+        running: false,
+        startedAt: null,
+        sent: 0,
+        failed: 0,
+        lastSentAt: null,
+        lastError: null,
+        errorHistory: [],
+        createdAt: Date.now(),
+      };
+      importedCount++;
+    }
+
+    if (importedCount > 0) {
+      await repostCards(guildId, user.id, controllerId);
+      saveStore(store);
+    }
+
+    await editOriginal(token, {
+      content: '',
+      embeds: [{
+        color: importedCount > 0 ? COLOR.green : COLOR.amber,
+        title: importedCount > 0 ? '📥 Configuration Backup Restored' : '⚠️ No Valid Pipelines Imported',
+        description:
+          `• **Imported:** **${importedCount}** pipeline(s)\n` +
+          (skippedCount > 0 ? `• **Skipped (Invalid fields):** **${skippedCount}**\n` : '') +
+          `• **Command Center:** <#${controllerId}>\n\n` +
+          `🔒 *All restored pipelines default to a paused state—use \`/start-staggered\` when ready.*`,
+        timestamp: new Date().toISOString(),
+      }],
+    });
+  } catch (err) {
+    console.error('[Import] Failed to import configs:', err.message);
+    await editOriginal(token, {
+      content: `⚠️ **Import Failed**: ${err.message}`,
+    }).catch(() => {});
+  }
 }
 
 export function handleStartStaggered(req, res, ctx) {
@@ -321,7 +528,10 @@ export async function handleDuplicateConfig(req, res, ctx) {
 
   const mine = mineOf(guildId, user.id);
   const matched = mine.find(
-    ([cfgId, cfg]) => cfgId === sourceQuery || cfg.name.toLowerCase() === sourceQuery.toLowerCase()
+    ([cfgId, cfg]) =>
+      cfgId === sourceQuery ||
+      cfgId.startsWith(sourceQuery) ||
+      cfg.name.toLowerCase() === sourceQuery.toLowerCase()
   );
 
   if (!matched) {
@@ -380,6 +590,7 @@ export async function handleDuplicateConfig(req, res, ctx) {
       failed: 0,
       lastSentAt: null,
       lastError: null,
+      errorHistory: [],
       createdAt: Date.now(),
     };
 
