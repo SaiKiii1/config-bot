@@ -4,7 +4,8 @@ import { row, btn, reply, ephemeral, notYours } from '../../ui/primitives.js';
 import { cardPanel } from '../../ui/panels.js';
 import { DiscordRequest } from '../../utils/discord.js';
 import { decryptCredential } from '../../utils/crypto.js';
-import { startRunner, stopRunner } from '../../services/runner.js';
+import { previewSpintax } from '../../utils/validators.js';
+import { startRunner, stopRunner, cancelStaggeredRollout } from '../../services/runner.js';
 import { syncControllerSummary } from '../../services/controller.js';
 import { getUserClient } from '../../client-manager.js';
 
@@ -12,12 +13,14 @@ export async function handleConfirmDeleteAll(req, res, ctx) {
   const { user, guildId, token, store, saveStore } = ctx;
   await res.send({ type: InteractionResponseType.DEFERRED_UPDATE_MESSAGE });
 
+  cancelStaggeredRollout(guildId, user.id, store, saveStore);
+
   const mine = Object.entries(store.configs).filter(([, c]) => c.userId === user.id && c.guildId === guildId);
   let deletedCount = 0;
   const deletePromises = [];
 
   for (const [cfgId, cfg] of mine) {
-    if (cfg.running) stopRunner(cfgId, store);
+    if (cfg.running) stopRunner(cfgId);
     if (cfg.controllerChannelId && cfg.cardMessageId) {
       deletePromises.push(
         DiscordRequest(`channels/${cfg.controllerChannelId}/messages/${cfg.cardMessageId}`, { method: 'DELETE' }).catch(() => {})
@@ -65,6 +68,18 @@ export async function handlePipelineAction(req, res, action, p, ctx) {
   }
 
   if (action === 'toggle') {
+    if (!cfg.running) {
+      const userCreds = store.credentials[user.id];
+      const firstKey = userCreds ? Object.keys(userCreds)[0] : null;
+      const activeToken = firstKey ? decryptCredential(userCreds[firstKey].encrypted) : null;
+      if (!activeToken) {
+        return ephemeral(
+          res,
+          '🔒 **Authorization Blocked**: Register a session token via `/add-token register` before executing this pipeline.'
+        );
+      }
+    }
+
     cfg.running = !cfg.running;
     cfg.lastError = null;
     cfg.startedAt = cfg.running ? Date.now() : null;
@@ -72,7 +87,7 @@ export async function handlePipelineAction(req, res, action, p, ctx) {
     res.send({ type: InteractionResponseType.UPDATE_MESSAGE, data: cardPanel(cfgId, cfg) });
     syncControllerSummary(cfg.guildId, user.id, store, saveStore).catch(() => {});
     if (cfg.running) startRunner(cfgId, true, store, saveStore, refreshCard);
-    else stopRunner(cfgId, store);
+    else stopRunner(cfgId);
     return true;
   }
 
@@ -103,7 +118,8 @@ export async function handlePipelineAction(req, res, action, p, ctx) {
 
       const client = await getUserClient(user.id, activeToken);
       const channel = await client.channels.fetch(cfg.channelId);
-      await channel.send({ content: cfg.text, allowed_mentions: { parse: [] } });
+      const resolvedText = previewSpintax(cfg.text);
+      await channel.send({ content: resolvedText, allowed_mentions: { parse: [] } });
 
       await editOriginal(token, { content: `🧪 **Test Dispatch Successful**: Message transmitted to <#${cfg.channelId}>.` });
     } catch (err) {
@@ -122,7 +138,7 @@ export async function handlePipelineAction(req, res, action, p, ctx) {
 
   if (action === 'delete_yes') {
     const targetGuild = cfg.guildId;
-    stopRunner(cfgId, store);
+    stopRunner(cfgId);
     delete store.configs[cfgId];
     saveStore(store);
     syncControllerSummary(targetGuild, user.id, store, saveStore).catch(() => {});
