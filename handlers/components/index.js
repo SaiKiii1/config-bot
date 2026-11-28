@@ -92,7 +92,7 @@ export async function handleComponent(
     if (!access || (access.expiresAt !== 'permanent' && now > access.expiresAt)) {
       return ephemeral(
         res,
-        '🚫 Clearance Required: Your security clearance has expired or been revoked. You cannot interact with these controls.'
+        '🔒 Clearance Required: Your security clearance has expired or been revoked. You cannot interact with these controls.'
       );
     }
   }
@@ -137,6 +137,11 @@ export async function handleComponent(
     const sub = p[0];
 
     if (sub === 'start_staggered') {
+      const hasToken = Object.keys(store.credentials[user.id] || {}).length > 0;
+      if (!hasToken) {
+        return ephemeral(res, '🔒 **Authorization Blocked**: Register a session token via `/add-token register` first.');
+      }
+
       const rolloutKey = `${guildId}:${user.id}`;
       const existing = store.staggered?.[rolloutKey];
       if (existing && existing.status === 'active') {
@@ -201,7 +206,7 @@ export async function handleComponent(
       }
 
       for (const [cfgId, c] of errored) {
-        stopRunner(cfgId, store);
+        stopRunner(cfgId);
         c.running = false;
         c.startedAt = null;
         refreshCard(cfgId).catch(() => {});
