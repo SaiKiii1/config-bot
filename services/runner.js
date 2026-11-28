@@ -3,6 +3,7 @@ import { COLOR } from '../config/constants.js';
 import { decryptCredential } from '../utils/crypto.js';
 import { sendDM } from '../utils/discord.js';
 import { getUserClient, stopUserClient } from '../client-manager.js';
+import { syncControllerSummary } from './controller.js';
 import { purgeExpiredUser, runCleanupExpiredAccess } from './access-cleanup.js';
 import {
   startStaggeredRollout,
@@ -17,6 +18,16 @@ const timers = new Map();
 const userNextDispatchAt = new Map();
 const recentServerMuteAlerts = new Map();
 const USER_DISPATCH_MIN_GAP_MS = 2000;
+
+function recordPipelineError(cfg, reason) {
+  if (!cfg) return;
+  const cleanReason = String(reason || 'Unknown error').slice(0, 140);
+  cfg.lastError = cleanReason;
+  cfg.errorHistory = [
+    { at: Date.now(), reason: cleanReason },
+    ...(Array.isArray(cfg.errorHistory) ? cfg.errorHistory : []),
+  ].slice(0, 3);
+}
 
 function resolveSpintax(text) {
   if (!text || typeof text !== 'string') return text;
@@ -132,8 +143,9 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
       } else if (!access) {
         currentConfig.running = false;
         currentConfig.startedAt = null;
-        currentConfig.lastError = '⚠️ Access Denied: Security clearance not found.';
+        recordPipelineError(currentConfig, '⚠️ Access Denied: Security clearance not found.');
         saveStore(store);
+        syncControllerSummary(currentConfig.guildId, currentConfig.userId, store, saveStore).catch(() => {});
         if (refreshCardCallback) refreshCardCallback(id, { force: true }).catch(() => {});
         return stopRunner(id);
       }
@@ -146,9 +158,12 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
     if (!activeToken) {
       currentConfig.running = false;
       currentConfig.startedAt = null;
-      currentConfig.lastError =
-        'Authentication Failure: No valid session token found. Execute `/add-token register` to re-authenticate.';
+      recordPipelineError(
+        currentConfig,
+        'Authentication Failure: No valid session token found. Execute `/add-token register` to re-authenticate.'
+      );
       saveStore(store);
+      syncControllerSummary(currentConfig.guildId, currentConfig.userId, store, saveStore).catch(() => {});
       if (refreshCardCallback) refreshCardCallback(id, { force: true }).catch(() => {});
       return stopRunner(id);
     }
@@ -253,13 +268,16 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
             stopRunner(cfgId);
             cfg.running = false;
             cfg.startedAt = null;
-            cfg.lastError =
-              '🔐 Session Expired (401): Token rejected by Discord. Run `/add-token remove` then `/add-token register`.';
+            recordPipelineError(
+              cfg,
+              '🔐 Session Expired (401): Token rejected by Discord. Run `/add-token remove` then `/add-token register`.'
+            );
             haltedIds.push(cfgId);
           }
         }
 
         saveStore(store);
+        syncControllerSummary(currentConfig.guildId, targetUserId, store, saveStore).catch(() => {});
         for (const cfgId of haltedIds) {
           if (refreshCardCallback) refreshCardCallback(cfgId, { force: true }).catch(() => {});
         }
@@ -302,7 +320,6 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         for (const [cfgId, cfg] of Object.entries(store.configs)) {
           if (cfg.userId !== targetUserId) continue;
 
-          // Backfill targetGuildId from in-memory client channel cache if not stored yet
           if (!cfg.targetGuildId && activeClient) {
             const cachedCh = activeClient.channels?.cache?.get(cfg.channelId);
             if (cachedCh?.guildId) {
@@ -320,9 +337,12 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
             cfg.startedAt = null;
             if (cfgId === id) {
               cfg.failed = (cfg.failed ?? 0) + 1;
-              cfg.lastError = serverMuteReason;
+              recordPipelineError(cfg, serverMuteReason);
             } else {
-              cfg.lastError = `🔇 Auto-Paused (Muted/Unauthorized in ${shortServerName}): Triggered by \`${currentConfig.name}\`.`;
+              recordPipelineError(
+                cfg,
+                `🔇 Auto-Paused (Muted/Unauthorized in ${shortServerName}): Triggered by \`${currentConfig.name}\`.`
+              );
             }
             pausedIds.push(cfgId);
           }
@@ -347,7 +367,10 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
             }
 
             if (pendingCfg.targetGuildId === resolvedTargetGuildId) {
-              pendingCfg.lastError = `🔇 Auto-Paused (Muted/Unauthorized in ${shortServerName}): Triggered by \`${currentConfig.name}\`.`;
+              recordPipelineError(
+                pendingCfg,
+                `🔇 Auto-Paused (Muted/Unauthorized in ${shortServerName}): Triggered by \`${currentConfig.name}\`.`
+              );
               if (!pausedIds.includes(pendingId)) pausedIds.push(pendingId);
             } else {
               keptPending.push(pendingId);
@@ -363,6 +386,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         }
 
         saveStore(store);
+        syncControllerSummary(currentConfig.guildId, targetUserId, store, saveStore).catch(() => {});
 
         for (const cfgId of pausedIds) {
           if (refreshCardCallback) refreshCardCallback(cfgId, { force: true }).catch(() => {});
@@ -403,8 +427,9 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         currentConfig.running = false;
         currentConfig.startedAt = null;
         currentConfig.failed = (currentConfig.failed ?? 0) + 1;
-        currentConfig.lastError = singleFatalReason;
+        recordPipelineError(currentConfig, singleFatalReason);
         saveStore(store);
+        syncControllerSummary(currentConfig.guildId, currentConfig.userId, store, saveStore).catch(() => {});
 
         if (refreshCardCallback) refreshCardCallback(id, { force: true }).catch(() => {});
 
@@ -463,8 +488,9 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         : `Dispatch Failed: ${err.message}`;
 
       currentConfig.failed = (currentConfig.failed ?? 0) + 1;
-      currentConfig.lastError = reasonTitle;
+      recordPipelineError(currentConfig, reasonTitle);
       saveStore(store);
+      syncControllerSummary(currentConfig.guildId, currentConfig.userId, store, saveStore).catch(() => {});
 
       if (refreshCardCallback) refreshCardCallback(id, { force: false }).catch(() => {});
 
