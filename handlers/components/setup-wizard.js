@@ -4,6 +4,7 @@ import { COLOR } from '../../config/constants.js';
 import { ephemeral, notYours } from '../../ui/primitives.js';
 import { cardPanel } from '../../ui/panels.js';
 import { DiscordRequest } from '../../utils/discord.js';
+import { syncControllerSummary } from '../../services/controller.js';
 
 export async function handleSetupWizardAction(req, res, action, p, ctx) {
   const { user, token, store, saveStore, lookup, modal, setupPanel, editOriginal } = ctx;
@@ -55,6 +56,7 @@ export async function handleSetupWizardAction(req, res, action, p, ctx) {
         delay: d.delay,
         running: false,
         lastError: null,
+        errorHistory: [],
         sent: 0,
         lastSentAt: null,
         startedAt: null,
@@ -69,6 +71,7 @@ export async function handleSetupWizardAction(req, res, action, p, ctx) {
       cfg.cardMessageId = msg.id;
       delete store.drafts[id];
       saveStore(store);
+      syncControllerSummary(d.guildId, d.userId, store, saveStore).catch(() => {});
 
       await editOriginal(token, {
         content: '',
