@@ -42,9 +42,9 @@ export async function handleStoreAction(req, res, ctx) {
       embeds: [{
         color: COLOR.green,
         title: `🎉 ${trialDays}-DAY FREE TRIAL ACTIVATED!`,
-        description: `Congratulations <@${user.id}>! Your one-time ${trialDays}-day free trial has been successfully claimed.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+        description: `Congratulations <@${user.id}>! Your one-time ${trialDays}-day free trial has been successfully claimed.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
         fields: [
-          { name: '⏰ Access Expiration', value: `<t:${Math.floor(expiresAt / 1000)}:F> (<t:${Math.floor(expiresAt / 1000)}:R>)`, inline: false },
+          { name: '⏳ Access Expiration', value: `<t:${Math.floor(expiresAt / 1000)}:F> (<t:${Math.floor(expiresAt / 1000)}:R>)`, inline: false },
           {
             name: '🚀 NEXT STEPS & SETUP GUIDE',
             value:
@@ -129,12 +129,12 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.blurple,
             title: `🎫 ORDER TICKET — ${pkg.name.toUpperCase()}`,
-            description: `Hello <@${user.id}>! Thank you for choosing AutomateX.\n\nYou have selected to purchase **${pkg.name}**.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+            description: `Hello <@${user.id}>! Thank you for choosing AutomateX.\n\nYou have selected to purchase **${pkg.name}**.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
             fields: [
               { name: '📦 Selected Package', value: `\`${pkg.name}\``, inline: true },
               { name: '⚙️ Pipeline Capacity', value: `\`${pkg.configs}\``, inline: true },
               { name: '💰 Price Options', value: `• **Local Currency:** ${pkg.pricePHP}\n• **USD International:** ${pkg.priceUSD}\n• **Growtopia:** ${pkg.priceDLs}`, inline: false },
-              { name: '📜 IMPORTANT NOTICE', value: 'Before you continue purchasing, please make sure you have thoroughly read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>).', inline: false },
+              { name: '📋 IMPORTANT NOTICE', value: 'Before you continue purchasing, please make sure you have thoroughly read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>).', inline: false },
               { name: '💳 SELECT PAYMENT METHOD BELOW', value: 'Click a button below to view specific payment account details & instructions!', inline: false },
             ],
             footer: { text: 'AutomateX Checkout Ticket • Select payment method to proceed' },
@@ -143,8 +143,8 @@ export async function handleStoreAction(req, res, ctx) {
           components: [
             row(
               btn(`pay_method:gcash:${selected}`, '🇵🇭 GCash', 3),
-              btn(`pay_method:paypal:${selected}`, '🅿️ PayPal', 1),
-              btn(`pay_method:wise:${selected}`, '🌐 Wise', 1),
+              btn(`pay_method:paypal:${selected}`, '🌐 PayPal', 1),
+              btn(`pay_method:wise:${selected}`, '🏦 Wise', 1),
               btn(`pay_method:dls:${selected}`, '💎 Diamond Locks', 2)
             ),
             row(btn(`close_ticket:${ticketChannel.id}`, '🔒 Close Ticket', 4)),
@@ -170,7 +170,7 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.green,
             title: '💳 PAYMENT DETAILS & CHECKOUT INSTRUCTIONS',
-            description: '🇵🇭 **GCash QR Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Scan the QR code below** using your GCash app to complete payment.\n\n📜 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Please send a screenshot of the completed transaction receipt here in this channel once paid!*',
+            description: '🇵🇭 **GCash QR Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Scan the QR code below** using your GCash app to complete payment.\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Please send a screenshot of the completed transaction receipt here in this channel once paid!*',
             image: { url: 'https://i.imgur.com/JHVxpgp.png' },
             footer: { text: 'AutomateX Checkout • Instant Staff Verification' },
           }],
@@ -185,7 +185,7 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.green,
             title: '💳 PAYMENT DETAILS & CHECKOUT INSTRUCTIONS',
-            description: '🅿️ **PayPal International QR Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Scan the QR code below** using your PayPal app to complete payment.\n**Transfer Mode:** Friends & Family (F&F)\n\n📜 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Please send a screenshot of the payment confirmation here in this channel once sent!*',
+            description: '🌐 **PayPal International QR Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Scan the QR code below** using your PayPal app to complete payment.\n**Transfer Mode:** Friends & Family (F&F)\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Please send a screenshot of the payment confirmation here in this channel once sent!*',
             image: { url: 'https://i.imgur.com/XjZL7id.png' },
             footer: { text: 'AutomateX Checkout • Instant Staff Verification' },
           }],
@@ -200,7 +200,7 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.blurple,
             title: '💳 PAYMENT DETAILS & CHECKOUT INSTRUCTIONS',
-            description: '🌐 **Wise International Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Please wait for assistance from our admins.**\nAn administrator will respond in this ticket shortly to provide Wise payment details and assist you with your transfer.\n\n📜 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Thank you for your patience!*',
+            description: '🏦 **Wise International Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Please wait for assistance from our admins.**\nAn administrator will respond in this ticket shortly to provide Wise payment details and assist you with your transfer.\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Thank you for your patience!*',
             footer: { text: 'AutomateX Checkout • Admin Assistance Required' },
           }],
         },
@@ -214,7 +214,7 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.blurple,
             title: '💳 PAYMENT DETAILS & CHECKOUT INSTRUCTIONS',
-            description: '💎 **Growtopia Diamond Locks (DLs) Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Please wait for assistance from our admins.**\nAn administrator will join this ticket shortly to provide the World Name, trade details, or meet you in-game.\n\n📜 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Thank you for your patience!*',
+            description: '💎 **Growtopia Diamond Locks (DLs) Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Please wait for assistance from our admins.**\nAn administrator will join this ticket shortly to provide the World Name, trade details, or meet you in-game.\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Thank you for your patience!*',
             footer: { text: 'AutomateX Checkout • Admin Assistance Required' },
           }],
         },
@@ -240,10 +240,10 @@ export async function handleStoreAction(req, res, ctx) {
         color: COLOR.blurple,
         title: '📖 Complete Step-by-Step Guide — AutomateX',
         fields: [
-          { name: '💬 STEP 1: Register Token', value: 'Click **🚀 Launch Setup** or run `/add-token register` to input your encrypted account session token.' },
-          { name: '💬 STEP 2: Provision Pipeline', value: 'Run `/add-config name:MY_PIPELINE` to generate a setup workspace.' },
-          { name: '💬 STEP 3: Configure Parameters', value: 'Set destination channel ID, dispatch text message, and execution interval.' },
-          { name: '💬 STEP 4: Launch Controller', value: 'Execute the pipeline from your private Command Center channel!' },
+          { name: '1️⃣ STEP 1: Register Token', value: 'Click **🚀 Launch Setup** or run `/add-token register` to input your encrypted account session token.' },
+          { name: '2️⃣ STEP 2: Provision Pipeline', value: 'Run `/add-config name:MY_PIPELINE` to generate a setup workspace.' },
+          { name: '3️⃣ STEP 3: Configure Parameters', value: 'Set destination channel ID, dispatch text message, and execution interval.' },
+          { name: '4️⃣ STEP 4: Launch Controller', value: 'Execute the pipeline from your private Command Center channel!' },
         ],
       }],
     });
