@@ -15,6 +15,7 @@ import {
 export { startStaggeredRollout, cancelStaggeredRollout, recoverStaggeredRollouts };
 
 const timers = new Map();
+const runnerGenerations = new Map();
 const userNextDispatchAt = new Map();
 const recentServerMuteAlerts = new Map();
 const USER_DISPATCH_MIN_GAP_MS = 2000;
@@ -64,7 +65,7 @@ function getServerMuteOrPermReason(err) {
   const lower = msg.toLowerCase();
 
   if (code === 10004 || msg.includes('Unknown Guild')) {
-    return '🚫 Server Inaccessible (10004): Account is no longer in the target server.';
+    return '🔒 Server Inaccessible (10004): Account is no longer in the target server.';
   }
   if (
     code === 50013 ||
@@ -87,10 +88,10 @@ function getSingleChannelFatalReason(err) {
   const msg = String(err?.message || '');
 
   if (code === 10003 || msg.includes('Unknown Channel')) {
-    return '🚫 Channel Not Found (10003): Target channel was deleted or does not exist.';
+    return '🔒 Channel Not Found (10003): Target channel was deleted or does not exist.';
   }
   if (msg === 'Target channel inaccessible.') {
-    return '🚫 Channel Inaccessible: Target channel could not be accessed.';
+    return '🔒 Channel Inaccessible: Target channel could not be accessed.';
   }
   return null;
 }
@@ -101,6 +102,7 @@ export function stopRunner(id) {
     clearTimeout(handle);
     timers.delete(id);
   }
+  runnerGenerations.delete(id);
 }
 
 export function startRunner(id, immediate = true, store, saveStore, refreshCardCallback, initialDelaySeconds = null) {
@@ -108,9 +110,15 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
   const c = store.configs[id];
   if (!c) return;
 
+  const gen = (runnerGenerations.get(id) || 0) + 1;
+  runnerGenerations.set(id, gen);
+
+  const isStale = () => runnerGenerations.get(id) !== gen;
+
   const scheduleNext = (baseDelaySeconds, addJitter = true) => {
+    if (isStale()) return;
     const currentConfig = store.configs[id];
-    if (!currentConfig || !currentConfig.running) return;
+    if (!currentConfig || !currentConfig.running) return stopRunner(id);
 
     // Positive-only jitter (+4s to +8s)
     const jitterSeconds = addJitter ? Math.floor(Math.random() * 5) + 4 : 0;
@@ -119,6 +127,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
   };
 
   const tick = async () => {
+    if (isStale()) return;
     const currentConfig = store.configs[id];
     if (!currentConfig || !currentConfig.running) return stopRunner(id);
 
@@ -174,9 +183,11 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
 
     try {
       const client = await getUserClient(currentConfig.userId, activeToken);
+      if (isStale()) return;
       activeClient = client;
 
       const channel = await client.channels.fetch(currentConfig.channelId);
+      if (isStale()) return;
       if (!channel) throw new Error('Target channel inaccessible.');
 
       resolvedTargetGuildId = channel.guildId || channel.guild?.id || resolvedTargetGuildId;
@@ -220,7 +231,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
       userNextDispatchAt.set(userId, nowMs + waitMs + USER_DISPATCH_MIN_GAP_MS);
       if (waitMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, waitMs));
-        if (!store.configs[id] || !store.configs[id].running) return stopRunner(id);
+        if (isStale() || !store.configs[id] || !store.configs[id].running) return stopRunner(id);
       }
 
       const outboundText = resolveSpintax(currentConfig.text);
@@ -229,7 +240,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
       const typingDuration = Math.min(Math.max(outboundText.length * 150, 1500), 6000);
       await new Promise((resolve) => setTimeout(resolve, typingDuration));
 
-      if (!store.configs[id] || !store.configs[id].running) return stopRunner(id);
+      if (isStale() || !store.configs[id] || !store.configs[id].running) return stopRunner(id);
 
       await channel.send({ content: outboundText, allowed_mentions: { parse: [] } });
 
@@ -244,6 +255,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
 
       scheduleNext(currentConfig.delay, true);
     } catch (err) {
+      if (isStale()) return;
       const errStatus = err.status || err.httpStatus || err.response?.status;
       const errCode = Number(err?.code || err?.rawError?.code || 0);
 
@@ -270,7 +282,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
             cfg.startedAt = null;
             recordPipelineError(
               cfg,
-              '🔐 Session Expired (401): Token rejected by Discord. Run `/add-token remove` then `/add-token register`.'
+              '🔒 Session Expired (401): Token rejected by Discord. Run `/add-token remove` then `/add-token register`.'
             );
             haltedIds.push(cfgId);
           }
@@ -285,10 +297,10 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         await sendDM(targetUserId, {
           embeds: [{
             color: COLOR.red,
-            title: '🔐 SESSION TOKEN EXPIRED (401 UNAUTHORIZED)',
+            title: '🔒 SESSION TOKEN EXPIRED (401 UNAUTHORIZED)',
             description:
               `Discord rejected the authentication token linked to your pipelines (**${haltedIds.length}** pipeline(s) paused automatically).\n` +
-              `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+              `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
               `**How to Fix:**\n` +
               `1. Run \`/add-token remove\` to clear the expired session token.\n` +
               `2. Run \`/add-token register\` with a fresh token.\n` +
@@ -300,8 +312,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         return;
       }
 
-      // 2. Server-wide Mute / Timeout / Unauthorized / Unknown Guild:
-      //    Immediately pause ALL remaining running & queued configs for this user on the same target server
+      // 2. Server-wide Mute / Timeout / Unauthorized / Unknown Guild
       const serverMuteReason = getServerMuteOrPermReason(err);
       if (serverMuteReason) {
         const targetUserId = currentConfig.userId;
@@ -404,12 +415,12 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
               title: '🔇 SERVER MUTE / PERMISSION BLOCK — ALL SERVER PIPELINES PAUSED',
               description:
                 `Your pipeline **\`${currentConfig.name}\`** targeting <#${currentConfig.channelId}> in ${serverLabel} was blocked from sending messages.\n` +
-                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `**Reason:** ${serverMuteReason}\n` +
                 `**Action Taken:** Immediately paused **${pausedIds.length}** pipeline(s) on this server` +
                 (extraPaused > 0 ? ` (**${extraPaused}** remaining sibling pipeline(s) halted proactively)` : '') +
                 ` to protect your account from repeated failed dispatches.\n` +
-                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                 `*Wait until your mute/timeout expires or your server permissions are restored, then restart your pipelines.*`,
               timestamp: new Date().toISOString(),
             }],
@@ -439,9 +450,9 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
             title: '🛑 PIPELINE AUTO-PAUSED (TARGET CHANNEL ERROR)',
             description:
               `Your pipeline **\`${currentConfig.name}\`** targeting <#${currentConfig.channelId}> was **automatically paused**.\n` +
-              `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+              `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
               `**Reason:** ${singleFatalReason}\n` +
-              `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+              `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
               `*Update the Channel ID on your controller card before restarting this pipeline.*`,
             timestamp: new Date().toISOString(),
           }],
@@ -500,9 +511,9 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
           title: isCooldownOrSlowmode ? '⚠️ COOLDOWN DISPATCH WARNING' : '⚠️ AUTOMATEX DISPATCH NOTIFICATION',
           description:
             `Your pipeline **\`${currentConfig.name}\`** attempted to send a message to <#${currentConfig.channelId}> before the channel cooldown duration reset.\n` +
-            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
             `**Reason:** \`${err.message}\`\n` +
-            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
             `*Note:* Your pipeline is **still running** and will retry automatically once the cooldown clears.`,
           timestamp: new Date().toISOString(),
         }],
