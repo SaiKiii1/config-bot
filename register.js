@@ -4,8 +4,21 @@ import { DiscordRequest } from './utils.js';
 
 const commands = [
   { name: 'help', description: '🛡️ Show Command Center framework documentation.' },
+  { name: 'admin-help', description: '🔑 (Admin) View administrator commands and management tools.' },
   { name: 'status', description: '🟢 View system telemetry, rollout progress, and security status.' },
   { name: 'diagnose', description: '🩺 Run a health check on your token, controller channel, and failing pipelines.' },
+  {
+    name: 'inspect-config',
+    description: '🔍 View detailed metrics, uptime, Spintax sample, and error history for a pipeline.',
+    options: [
+      {
+        type: 3, // STRING
+        name: 'source',
+        description: 'Config ID (e.g. rq77h1) or exact Config Name to inspect',
+        required: true,
+      },
+    ],
+  },
   { name: 'list-configs', description: '📋 Display all active configuration pipelines.' },
   { name: 'delete-all-configs', description: '🗑️ Permanently delete all of your configuration pipelines.' },
   { name: 'controller', description: '📂 Open or restore your secured Command Center channel.' },
@@ -73,6 +86,28 @@ const commands = [
         name: 'text',
         description: 'Custom Spintax message to test (e.g. {WTS|Selling} item {PM me|DM offers})',
         type: 3, // STRING
+        required: false,
+      },
+    ],
+  },
+  {
+    name: 'export-configs',
+    description: '💾 Export all of your configuration pipelines as a downloadable JSON backup.',
+  },
+  {
+    name: 'import-configs',
+    description: '📥 Restore configuration pipelines from an exported JSON backup file or text.',
+    options: [
+      {
+        type: 11, // ATTACHMENT
+        name: 'file',
+        description: 'Upload your automatex-backup-*.json file',
+        required: false,
+      },
+      {
+        type: 3, // STRING
+        name: 'json',
+        description: 'Or paste the raw JSON backup payload directly',
         required: false,
       },
     ],

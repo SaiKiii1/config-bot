@@ -7,7 +7,7 @@ import { stopRunner } from '../../services/runner.js';
 
 export function handleSetTrialDuration(req, res, ctx) {
   const { user, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🚫 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
 
   const daysOpt = options.find((o) => o.name === 'days')?.value;
   if (!daysOpt || daysOpt <= 0) {
@@ -22,7 +22,7 @@ export function handleSetTrialDuration(req, res, ctx) {
 
 export function handleSetPrice(req, res, ctx) {
   const { user, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🚫 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
 
   const lifetimeOpt = options.find((o) => o.name === 'lifetime_dl')?.value;
   if (lifetimeOpt === undefined || lifetimeOpt < 0) {
@@ -39,14 +39,14 @@ export function handleSetPrice(req, res, ctx) {
   return notice(
     res,
     COLOR.green,
-    '💎 Base Price Updated & Proportions Scaled',
+    '💰 Base Price Updated & Proportions Scaled',
     `Lifetime price successfully set to **${lifetimeOpt} DLs**.\n\nShorter tiers have automatically scaled:\n• **3 Days:** ${auto3d} DLs\n• **7 Days:** ${auto7d} DLs\n• **1 Month:** ${auto1m} DLs\n• **Lifetime:** ${lifetimeOpt} DLs`
   );
 }
 
 export function handleStore(req, res, ctx) {
   const { user, ADMIN_ID, trialDays, prices } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🚫 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
 
   const { d3, d7, d1m, dLife } = prices;
 
@@ -74,7 +74,7 @@ export function handleStore(req, res, ctx) {
           },
           {
             name: '💳 ACCEPTED PAYMENT METHODS',
-            value: '• 🇵🇭 **GCash**\n• 🅿️ **PayPal**\n• 💸 **Wise**\n• 💎 **Growtopia Diamond Locks (DLs)**\n\n📌 *Please open a ticket below to complete your payment and request instant authorization.*',
+            value: '• 🇵🇭 **GCash**\n• 🅿️ **PayPal**\n• 🌐 **Wise**\n• 💎 **Growtopia Diamond Locks (DLs)**\n\n💬 *Please open a ticket below to complete your payment and request instant authorization.*',
             inline: false,
           },
         ],
@@ -88,7 +88,7 @@ export function handleStore(req, res, ctx) {
             {
               type: 3,
               custom_id: 'store_select_package',
-              placeholder: '💳 Click here to view package details...',
+              placeholder: '🛒 Click here to view package details...',
               options: [
                 { label: '3 Days Pass', value: 'pkg_3d', description: `₱30 (~$0.55 USD) / ${d3} DLs • 10 Config Slots`, emoji: { name: '🥉' } },
                 { label: '7 Days Pass', value: 'pkg_7d', description: `₱60 (~$1.05 USD) / ${d7} DLs • 25 Config Slots`, emoji: { name: '🥈' } },
@@ -102,6 +102,7 @@ export function handleStore(req, res, ctx) {
           type: 1,
           components: [
             { type: 2, custom_id: 'store_free_trial', label: `🎁 Free Trial (${trialDays}d)`, style: 3 },
+            { type: 2, custom_id: 'onboard:setup', label: '🚀 Launch Setup', style: 1 },
             { type: 2, custom_id: 'store_guide', label: '📖 Guide (EN)', style: 2 },
             { type: 2, custom_id: 'store_features', label: '⚡ Core Features', style: 2 },
           ],
@@ -113,7 +114,7 @@ export function handleStore(req, res, ctx) {
 
 export function handleCheckAccess(req, res, ctx) {
   const { user, options, store, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🚫 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
 
   const targetUser = options.find((o) => o.name === 'target')?.value || options.find((o) => o.name === 'user')?.value;
   const accessRecord = store.access[targetUser];
@@ -159,7 +160,7 @@ export function handleCheckAccess(req, res, ctx) {
 
 export function handlePromotion(req, res, ctx) {
   const { user, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🚫 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
 
   return res.send({
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
@@ -176,9 +177,9 @@ export function handlePromotion(req, res, ctx) {
           { name: '🔐 SECURE VAULT', value: 'AES-256-GCM encrypted token storage for maximum safety.', inline: true },
           { name: '⏱️ DYNAMIC CADENCE', value: 'Fully customizable delays, controller panels, and deployment pipelines.', inline: true },
           {
-            name: '📌 HOW TO GET STARTED',
+            name: '💬 HOW TO GET STARTED',
             value:
-              '1. Head over to our store channel and claim your free trial pass.\n2. Once verified by our staff or system, your access will be granted.\n3. Run `/add-token register` to securely vault your account.\n4. Provision your pipeline using `/add-config`.\n5. Manage your active posts in your private Command Center.',
+              '1. Head over to our store channel and claim your free trial pass.\n2. Click **🚀 Launch Setup** or run `/add-token register` to securely vault your account.\n3. Provision your pipeline using `/add-config`.\n4. Manage your active posts in your private Command Center.',
             inline: false,
           },
         ],
@@ -190,7 +191,7 @@ export function handlePromotion(req, res, ctx) {
 
 export async function handleGrantAccess(req, res, ctx) {
   const { user, guildId, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🚫 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
 
   const targetUser = options.find((o) => o.name === 'user').value;
   const duration = options.find((o) => o.name === 'duration').value;
@@ -220,7 +221,7 @@ export async function handleGrantAccess(req, res, ctx) {
     embeds: [{
       color: COLOR.green,
       title: '🟢 SUBSCRIPTION ACCESS GRANTED',
-      description: `Hello <@${targetUser}>! Your AutomateX subscription access has been activated.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Duration:** ${label}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n*AutomateX Admin Action*\n<t:${Math.floor(Date.now() / 1000)}:F>`,
+      description: `Hello <@${targetUser}>! Your AutomateX subscription access has been activated.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Duration:** ${label}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Quick Start:** Click **🚀 Launch Setup** in the store channel (or run \`/add-token register\` followed by \`/add-config\`) to initialize your Command Center!\n\n*AutomateX Admin Action*\n<t:${Math.floor(Date.now() / 1000)}:F>`,
     }],
   }).catch(() => {});
 
@@ -229,7 +230,7 @@ export async function handleGrantAccess(req, res, ctx) {
 
 export async function handleExtendAccess(req, res, ctx) {
   const { user, guildId, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🚫 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
 
   const targetUser = options.find((o) => o.name === 'user').value;
   const duration = options.find((o) => o.name === 'duration').value;
@@ -309,7 +310,7 @@ export async function handleExtendAccess(req, res, ctx) {
 
 export async function handleRevokeAccess(req, res, ctx) {
   const { user, guildId, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🚫 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
 
   const targetUser = options.find((o) => o.name === 'user').value;
   const reasonOpt = options.find((o) => o.name === 'reason');

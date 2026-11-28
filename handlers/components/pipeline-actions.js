@@ -1,10 +1,11 @@
 // handlers/components/pipeline-actions.js
 import { InteractionResponseType, InteractionResponseFlags } from 'discord-interactions';
-import { row, btn, reply, notYours } from '../../ui/primitives.js';
+import { row, btn, reply, ephemeral, notYours } from '../../ui/primitives.js';
 import { cardPanel } from '../../ui/panels.js';
 import { DiscordRequest } from '../../utils/discord.js';
 import { decryptCredential } from '../../utils/crypto.js';
 import { startRunner, stopRunner } from '../../services/runner.js';
+import { syncControllerSummary } from '../../services/controller.js';
 import { getUserClient } from '../../client-manager.js';
 
 export async function handleConfirmDeleteAll(req, res, ctx) {
@@ -28,6 +29,7 @@ export async function handleConfirmDeleteAll(req, res, ctx) {
 
   if (deletedCount > 0) {
     saveStore(store);
+    syncControllerSummary(guildId, user.id, store, saveStore).catch(() => {});
   }
 
   await Promise.allSettled(deletePromises);
@@ -56,7 +58,7 @@ export async function handlePipelineAction(req, res, action, p, ctx) {
         btn(`set:cfg:${cfgId}:channelId`, 'Target ID', 2),
         btn(`set:cfg:${cfgId}:text`, 'Message Text', 2),
         btn(`set:cfg:${cfgId}:delay`, 'Timer', 2),
-        btn(`refresh:${cfgId}`, '🔙 Cancel', 4)
+        btn(`refresh:${cfgId}`, '🔄 Cancel', 4)
       ),
     ];
     return res.send({ type: InteractionResponseType.UPDATE_MESSAGE, data: panel });
@@ -68,6 +70,7 @@ export async function handlePipelineAction(req, res, action, p, ctx) {
     cfg.startedAt = cfg.running ? Date.now() : null;
     saveStore(store);
     res.send({ type: InteractionResponseType.UPDATE_MESSAGE, data: cardPanel(cfgId, cfg) });
+    syncControllerSummary(cfg.guildId, user.id, store, saveStore).catch(() => {});
     if (cfg.running) startRunner(cfgId, true, store, saveStore, refreshCard);
     else stopRunner(cfgId, store);
     return true;
@@ -78,6 +81,13 @@ export async function handlePipelineAction(req, res, action, p, ctx) {
   }
 
   if (action === 'test') {
+    if (cfg.running) {
+      return ephemeral(
+        res,
+        '⚠️ **Test Blocked**: This pipeline is currently **running**. Pause it first before sending a test dispatch to prevent duplicate messages.'
+      );
+    }
+
     res.send({
       type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
       data: { flags: InteractionResponseFlags.EPHEMERAL },
@@ -111,9 +121,11 @@ export async function handlePipelineAction(req, res, action, p, ctx) {
   }
 
   if (action === 'delete_yes') {
+    const targetGuild = cfg.guildId;
     stopRunner(cfgId, store);
     delete store.configs[cfgId];
     saveStore(store);
+    syncControllerSummary(targetGuild, user.id, store, saveStore).catch(() => {});
     res.send({
       type: InteractionResponseType.UPDATE_MESSAGE,
       data: { content: `🗑️ Task **${cfg.name}** permanently purged.`, embeds: [], components: [] },

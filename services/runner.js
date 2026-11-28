@@ -3,6 +3,7 @@ import { COLOR } from '../config/constants.js';
 import { decryptCredential } from '../utils/crypto.js';
 import { sendDM } from '../utils/discord.js';
 import { getUserClient, stopUserClient } from '../client-manager.js';
+import { syncControllerSummary } from './controller.js';
 import { purgeExpiredUser, runCleanupExpiredAccess } from './access-cleanup.js';
 import {
   startStaggeredRollout,
@@ -15,7 +16,18 @@ export { startStaggeredRollout, cancelStaggeredRollout, recoverStaggeredRollouts
 
 const timers = new Map();
 const userNextDispatchAt = new Map();
+const recentServerMuteAlerts = new Map();
 const USER_DISPATCH_MIN_GAP_MS = 2000;
+
+function recordPipelineError(cfg, reason) {
+  if (!cfg) return;
+  const cleanReason = String(reason || 'Unknown error').slice(0, 140);
+  cfg.lastError = cleanReason;
+  cfg.errorHistory = [
+    { at: Date.now(), reason: cleanReason },
+    ...(Array.isArray(cfg.errorHistory) ? cfg.errorHistory : []),
+  ].slice(0, 3);
+}
 
 function resolveSpintax(text) {
   if (!text || typeof text !== 'string') return text;
@@ -45,25 +57,37 @@ function isUnauthorizedError(err) {
   );
 }
 
-function getFatalChannelOrPermReason(err) {
+function getServerMuteOrPermReason(err) {
   const status = err?.status || err?.httpStatus || err?.response?.status;
+  const code = Number(err?.code || err?.rawError?.code || 0);
+  const msg = String(err?.message || '');
+  const lower = msg.toLowerCase();
+
+  if (code === 10004 || msg.includes('Unknown Guild')) {
+    return '🚫 Server Inaccessible (10004): Account is no longer in the target server.';
+  }
+  if (
+    code === 50013 ||
+    code === 50001 ||
+    code === 20028 ||
+    status === 403 ||
+    lower.includes('missing permissions') ||
+    lower.includes('missing access') ||
+    lower.includes('cannot send messages') ||
+    lower.includes('timed out') ||
+    lower.includes('muted')
+  ) {
+    return '🔇 Muted / Unauthorized (403/50013): Account is muted, timed out, or lacks Send Messages permission in this server.';
+  }
+  return null;
+}
+
+function getSingleChannelFatalReason(err) {
   const code = Number(err?.code || err?.rawError?.code || 0);
   const msg = String(err?.message || '');
 
   if (code === 10003 || msg.includes('Unknown Channel')) {
     return '🚫 Channel Not Found (10003): Target channel was deleted or does not exist.';
-  }
-  if (code === 10004 || msg.includes('Unknown Guild')) {
-    return '🚫 Server Inaccessible (10004): Account is no longer in the target server.';
-  }
-  if (
-    code === 50001 ||
-    code === 50013 ||
-    status === 403 ||
-    msg.includes('Missing Access') ||
-    msg.includes('Missing Permissions')
-  ) {
-    return '🚫 Missing Permissions (50001/50013): Account lacks access or Send Messages permission in target channel.';
   }
   if (msg === 'Target channel inaccessible.') {
     return '🚫 Channel Inaccessible: Target channel could not be accessed.';
@@ -119,8 +143,9 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
       } else if (!access) {
         currentConfig.running = false;
         currentConfig.startedAt = null;
-        currentConfig.lastError = '⚠️ Access Denied: Security clearance not found.';
+        recordPipelineError(currentConfig, '⚠️ Access Denied: Security clearance not found.');
         saveStore(store);
+        syncControllerSummary(currentConfig.guildId, currentConfig.userId, store, saveStore).catch(() => {});
         if (refreshCardCallback) refreshCardCallback(id, { force: true }).catch(() => {});
         return stopRunner(id);
       }
@@ -133,18 +158,59 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
     if (!activeToken) {
       currentConfig.running = false;
       currentConfig.startedAt = null;
-      currentConfig.lastError =
-        'Authentication Failure: No valid session token found. Execute `/add-token register` to re-authenticate.';
+      recordPipelineError(
+        currentConfig,
+        'Authentication Failure: No valid session token found. Execute `/add-token register` to re-authenticate.'
+      );
       saveStore(store);
+      syncControllerSummary(currentConfig.guildId, currentConfig.userId, store, saveStore).catch(() => {});
       if (refreshCardCallback) refreshCardCallback(id, { force: true }).catch(() => {});
       return stopRunner(id);
     }
 
+    let activeClient = null;
+    let resolvedTargetGuildId = currentConfig.targetGuildId || null;
+    let resolvedTargetGuildName = currentConfig.targetGuildName || null;
+
     try {
       const client = await getUserClient(currentConfig.userId, activeToken);
+      activeClient = client;
 
       const channel = await client.channels.fetch(currentConfig.channelId);
       if (!channel) throw new Error('Target channel inaccessible.');
+
+      resolvedTargetGuildId = channel.guildId || channel.guild?.id || resolvedTargetGuildId;
+      resolvedTargetGuildName = channel.guild?.name || resolvedTargetGuildName;
+
+      if (resolvedTargetGuildId && currentConfig.targetGuildId !== resolvedTargetGuildId) {
+        currentConfig.targetGuildId = resolvedTargetGuildId;
+      }
+      if (resolvedTargetGuildName && currentConfig.targetGuildName !== resolvedTargetGuildName) {
+        currentConfig.targetGuildName = resolvedTargetGuildName;
+      }
+
+      // Pre-flight check: detect Discord server timeout or missing send permissions immediately
+      const disabledUntil = Number(channel.guild?.members?.me?.communicationDisabledUntilTimestamp || 0);
+      if (disabledUntil > Date.now()) {
+        const err = new Error('Account is currently timed out in this server.');
+        err.status = 403;
+        err.code = 50013;
+        throw err;
+      }
+
+      try {
+        if (client.user && typeof channel.permissionsFor === 'function') {
+          const perms = channel.permissionsFor(client.user);
+          if (perms && (!perms.has('VIEW_CHANNEL') || !perms.has('SEND_MESSAGES'))) {
+            const err = new Error('Missing Permissions: Account is muted or lacks Send Messages permission.');
+            err.status = 403;
+            err.code = 50013;
+            throw err;
+          }
+        }
+      } catch (permCheckErr) {
+        if (permCheckErr?.status === 403) throw permCheckErr;
+      }
 
       // Enforce minimum 2s spacing between dispatches on the same user token
       const userId = currentConfig.userId;
@@ -202,13 +268,16 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
             stopRunner(cfgId);
             cfg.running = false;
             cfg.startedAt = null;
-            cfg.lastError =
-              '🔐 Session Expired (401): Token rejected by Discord. Run `/add-token remove` then `/add-token register`.';
+            recordPipelineError(
+              cfg,
+              '🔐 Session Expired (401): Token rejected by Discord. Run `/add-token remove` then `/add-token register`.'
+            );
             haltedIds.push(cfgId);
           }
         }
 
         saveStore(store);
+        syncControllerSummary(currentConfig.guildId, targetUserId, store, saveStore).catch(() => {});
         for (const cfgId of haltedIds) {
           if (refreshCardCallback) refreshCardCallback(cfgId, { force: true }).catch(() => {});
         }
@@ -231,16 +300,136 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         return;
       }
 
-      // 2. Fatal per-pipeline errors (deleted channel, kicked from server, missing permissions)
-      const fatalReason = getFatalChannelOrPermReason(err);
-      if (fatalReason) {
-        console.warn(`[Pipeline ${id}] Auto-paused due to fatal target error: ${fatalReason}`);
+      // 2. Server-wide Mute / Timeout / Unauthorized / Unknown Guild:
+      //    Immediately pause ALL remaining running & queued configs for this user on the same target server
+      const serverMuteReason = getServerMuteOrPermReason(err);
+      if (serverMuteReason) {
+        const targetUserId = currentConfig.userId;
+        const serverLabel = resolvedTargetGuildName
+          ? `**${resolvedTargetGuildName}** (\`${resolvedTargetGuildId}\`)`
+          : resolvedTargetGuildId
+            ? `Server \`${resolvedTargetGuildId}\``
+            : 'Target Server';
+        const shortServerName = resolvedTargetGuildName || (resolvedTargetGuildId ? `Server ${resolvedTargetGuildId}` : 'Target Server');
+
+        console.warn(
+          `[Server Mute/Auth Guard] Pipeline ${id} (user ${targetUserId}) blocked in ${shortServerName}. Cascading pause to all sibling configs on this server.`
+        );
+
+        const pausedIds = [];
+        for (const [cfgId, cfg] of Object.entries(store.configs)) {
+          if (cfg.userId !== targetUserId) continue;
+
+          if (!cfg.targetGuildId && activeClient) {
+            const cachedCh = activeClient.channels?.cache?.get(cfg.channelId);
+            if (cachedCh?.guildId) {
+              cfg.targetGuildId = cachedCh.guildId;
+              if (cachedCh.guild?.name) cfg.targetGuildName = cachedCh.guild.name;
+            }
+          }
+
+          const sameServer =
+            cfgId === id || (resolvedTargetGuildId && cfg.targetGuildId === resolvedTargetGuildId);
+
+          if (sameServer && (cfg.running || cfgId === id)) {
+            stopRunner(cfgId);
+            cfg.running = false;
+            cfg.startedAt = null;
+            if (cfgId === id) {
+              cfg.failed = (cfg.failed ?? 0) + 1;
+              recordPipelineError(cfg, serverMuteReason);
+            } else {
+              recordPipelineError(
+                cfg,
+                `🔇 Auto-Paused (Muted/Unauthorized in ${shortServerName}): Triggered by \`${currentConfig.name}\`.`
+              );
+            }
+            pausedIds.push(cfgId);
+          }
+        }
+
+        // Also purge any pending staggered rollout items targeting the same muted server
+        for (const [rKey, rSched] of Object.entries(store.staggered || {})) {
+          if (rSched?.userId !== targetUserId || rSched.status !== 'active') continue;
+          if (!resolvedTargetGuildId || !Array.isArray(rSched.pendingConfigIds)) continue;
+
+          const keptPending = [];
+          for (const pendingId of rSched.pendingConfigIds) {
+            const pendingCfg = store.configs[pendingId];
+            if (!pendingCfg) continue;
+
+            if (!pendingCfg.targetGuildId && activeClient) {
+              const cachedCh = activeClient.channels?.cache?.get(pendingCfg.channelId);
+              if (cachedCh?.guildId) {
+                pendingCfg.targetGuildId = cachedCh.guildId;
+                if (cachedCh.guild?.name) pendingCfg.targetGuildName = cachedCh.guild.name;
+              }
+            }
+
+            if (pendingCfg.targetGuildId === resolvedTargetGuildId) {
+              recordPipelineError(
+                pendingCfg,
+                `🔇 Auto-Paused (Muted/Unauthorized in ${shortServerName}): Triggered by \`${currentConfig.name}\`.`
+              );
+              if (!pausedIds.includes(pendingId)) pausedIds.push(pendingId);
+            } else {
+              keptPending.push(pendingId);
+            }
+          }
+
+          if (keptPending.length === 0) {
+            clearStaggeredTimer(rKey);
+            delete store.staggered[rKey];
+          } else {
+            rSched.pendingConfigIds = keptPending;
+          }
+        }
+
+        saveStore(store);
+        syncControllerSummary(currentConfig.guildId, targetUserId, store, saveStore).catch(() => {});
+
+        for (const cfgId of pausedIds) {
+          if (refreshCardCallback) refreshCardCallback(cfgId, { force: true }).catch(() => {});
+        }
+
+        const alertKey = `${targetUserId}:${resolvedTargetGuildId || id}`;
+        const lastAlertAt = recentServerMuteAlerts.get(alertKey) || 0;
+        if (Date.now() - lastAlertAt > 15000) {
+          recentServerMuteAlerts.set(alertKey, Date.now());
+          const extraPaused = Math.max(0, pausedIds.length - 1);
+
+          await sendDM(targetUserId, {
+            embeds: [{
+              color: COLOR.red,
+              title: '🔇 SERVER MUTE / PERMISSION BLOCK — ALL SERVER PIPELINES PAUSED',
+              description:
+                `Your pipeline **\`${currentConfig.name}\`** targeting <#${currentConfig.channelId}> in ${serverLabel} was blocked from sending messages.\n` +
+                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                `**Reason:** ${serverMuteReason}\n` +
+                `**Action Taken:** Immediately paused **${pausedIds.length}** pipeline(s) on this server` +
+                (extraPaused > 0 ? ` (**${extraPaused}** remaining sibling pipeline(s) halted proactively)` : '') +
+                ` to protect your account from repeated failed dispatches.\n` +
+                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                `*Wait until your mute/timeout expires or your server permissions are restored, then restart your pipelines.*`,
+              timestamp: new Date().toISOString(),
+            }],
+          }).catch(() => {});
+        }
+
+        return;
+      }
+
+      // 3. Single-channel fatal error (e.g., 10003 deleted channel)
+      const singleFatalReason = getSingleChannelFatalReason(err);
+      if (singleFatalReason) {
+        console.warn(`[Pipeline ${id}] Auto-paused due to deleted/inaccessible channel: ${singleFatalReason}`);
         stopRunner(id);
         currentConfig.running = false;
         currentConfig.startedAt = null;
         currentConfig.failed = (currentConfig.failed ?? 0) + 1;
-        currentConfig.lastError = fatalReason;
+        recordPipelineError(currentConfig, singleFatalReason);
         saveStore(store);
+        syncControllerSummary(currentConfig.guildId, currentConfig.userId, store, saveStore).catch(() => {});
 
         if (refreshCardCallback) refreshCardCallback(id, { force: true }).catch(() => {});
 
@@ -249,11 +438,11 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
             color: COLOR.red,
             title: '🛑 PIPELINE AUTO-PAUSED (TARGET CHANNEL ERROR)',
             description:
-              `Your pipeline **\`${currentConfig.name}\`** targeting <#${currentConfig.channelId}> was **automatically paused** to protect your account from repeated failed requests.\n` +
+              `Your pipeline **\`${currentConfig.name}\`** targeting <#${currentConfig.channelId}> was **automatically paused**.\n` +
               `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-              `**Reason:** ${fatalReason}\n` +
+              `**Reason:** ${singleFatalReason}\n` +
               `━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-              `*Update the Channel ID or verify your server permissions before restarting this pipeline.*`,
+              `*Update the Channel ID on your controller card before restarting this pipeline.*`,
             timestamp: new Date().toISOString(),
           }],
         }).catch(() => {});
@@ -261,7 +450,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         return;
       }
 
-      // 3. Exact retry_after backoff on 429 rate limits / slowmode
+      // 4. Exact retry_after backoff on 429 rate limits / slowmode
       if (errStatus === 429 || errCode === 20016) {
         const retryAfter = Number(err?.retry_after || err?.rawError?.retry_after || 0);
         const backoffSec =
@@ -273,7 +462,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         return;
       }
 
-      // 4. Transient network timeouts
+      // 5. Transient network timeouts
       const isNetworkTimeout =
         !errStatus &&
         (err.code === 'ETIMEDOUT' ||
@@ -286,7 +475,7 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         return;
       }
 
-      // 5. Other recoverable dispatch errors
+      // 6. Other recoverable dispatch errors
       console.error(`Pipeline ${id} dispatch error:`, err.message);
 
       const isCooldownOrSlowmode =
@@ -299,8 +488,9 @@ export function startRunner(id, immediate = true, store, saveStore, refreshCardC
         : `Dispatch Failed: ${err.message}`;
 
       currentConfig.failed = (currentConfig.failed ?? 0) + 1;
-      currentConfig.lastError = reasonTitle;
+      recordPipelineError(currentConfig, reasonTitle);
       saveStore(store);
+      syncControllerSummary(currentConfig.guildId, currentConfig.userId, store, saveStore).catch(() => {});
 
       if (refreshCardCallback) refreshCardCallback(id, { force: false }).catch(() => {});
 

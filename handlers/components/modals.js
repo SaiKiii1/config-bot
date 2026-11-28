@@ -3,10 +3,12 @@ import { InteractionResponseType } from 'discord-interactions';
 import { ephemeral, notYours } from '../../ui/primitives.js';
 import { encryptCredential, redactToken } from '../../utils/crypto.js';
 import { startRunner } from '../../services/runner.js';
+import { ensureController, syncControllerSummary } from '../../services/controller.js';
 
 export async function handleModalSubmit(req, res, store, saveStore, lookup, validate, parseDelay, refreshCard, setupPanel) {
   const { data } = req.body;
   const user = req.body.member?.user ?? req.body.user;
+  const guildId = req.body.guild_id;
 
   const ADMIN_ID = process.env.ADMIN_ID;
   const access = store.access[user.id];
@@ -31,7 +33,19 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
       [label]: { encrypted: encryptCredential(rawToken), redacted: redactToken(rawToken), createdAt: Date.now() },
     };
     saveStore(store);
-    return ephemeral(res, `✅ **Credential Secured (1/1 Limit Reached)**: Profile **${label}** encrypted at rest.`);
+
+    let controllerNote = '';
+    if (guildId) {
+      try {
+        const controllerId = await ensureController(guildId, user, store, saveStore);
+        controllerNote = `\n📂 **Command Center Ready:** <#${controllerId}>\n👉 Run \`/add-config name:MyPipeline\` next to create your first post!`;
+      } catch {}
+    }
+
+    return ephemeral(
+      res,
+      `✅ **Credential Secured (1/1 Limit Reached)**: Profile **${label}** encrypted at rest.${controllerNote}`
+    );
   }
 
   const [, mode, id, field] = data.custom_id.split(':');
@@ -46,13 +60,20 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
   if (result.error) return ephemeral(res, `⚠️ ${result.error}`);
 
   target[field] = result.value;
+  if (field === 'channelId') {
+    target.targetGuildId = result.targetGuildId || null;
+    target.targetGuildName = result.targetGuildName || null;
+  }
   saveStore(store);
 
   if (mode === 'draft') {
     return res.send({ type: InteractionResponseType.UPDATE_MESSAGE, data: setupPanel(id, target) });
   }
   if (field === 'delay' && target.running) startRunner(id, false, store, saveStore, refreshCard);
-  if (field === 'channelId') target.lastError = null;
+  if (field === 'channelId') {
+    target.lastError = null;
+    syncControllerSummary(target.guildId, user.id, store, saveStore).catch(() => {});
+  }
   refreshCard(id).catch(() => {});
   return ephemeral(res, '✅ **Telemetry Updated**: Controller card synchronized.');
 }

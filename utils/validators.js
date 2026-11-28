@@ -35,13 +35,18 @@ export async function validate(field, raw, guildId, userId, store) {
       const ch = await client.channels.fetch(raw);
 
       if (!ch || !['GUILD_TEXT', 'GUILD_NEWS'].includes(ch.type)) return { error: 'Must be a text channel.' };
+
+      return {
+        value: raw,
+        targetGuildId: ch.guildId || ch.guild?.id || null,
+        targetGuildName: ch.guild?.name || null,
+      };
     } catch (err) {
       console.error('Channel validation failed:', err.message);
       if (err.code === 10003) return { error: 'Channel does not exist or account lacks access.' };
       if (err.message.includes('401')) return { error: 'Token is invalid or session flagged by Discord.' };
       return { error: `Validation failed: ${err.message.slice(0, 80)}` };
     }
-    return { value: raw };
   }
 
   if (field === 'text') return raw ? { value: raw } : { error: 'Payload body cannot be empty.' };

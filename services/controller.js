@@ -1,9 +1,69 @@
 // services/controller.js
 import { DiscordRequest, privateOverwrites } from '../utils/discord.js';
 import { slug } from '../utils/validators.js';
-import { cardPanel } from '../ui/panels.js';
+import { cardPanel, controllerSummaryPanel } from '../ui/panels.js';
 
 const controllerLocks = new Map();
+const summaryLocks = new Map();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function syncControllerSummary(guildId, userId, store, save) {
+  if (!guildId || !userId) return;
+  const key = `${guildId}:${userId}`;
+  const userMeta = store.users?.[key];
+  const controllerId = userMeta?.controllerChannelId;
+  if (!controllerId) return;
+
+  if (summaryLocks.has(key)) {
+    return summaryLocks.get(key);
+  }
+
+  const task = (async () => {
+    const payload = controllerSummaryPanel(guildId, userId, store);
+
+    if (userMeta.summaryMessageId) {
+      try {
+        await DiscordRequest(`channels/${controllerId}/messages/${userMeta.summaryMessageId}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        return userMeta.summaryMessageId;
+      } catch (err) {
+        const code = err?.code || err?.rawError?.code;
+        const msgText = String(err?.message || '');
+        const missing = err?.status === 404 || code === 10008 || msgText.includes('10008');
+        if (!missing) {
+          console.warn(`[Controller Summary] Failed to PATCH summary for ${key}:`, msgText);
+          return userMeta.summaryMessageId;
+        }
+        userMeta.summaryMessageId = null;
+      }
+    }
+
+    try {
+      const created = await DiscordRequest(`channels/${controllerId}/messages`, {
+        method: 'POST',
+        body: payload,
+      });
+      userMeta.summaryMessageId = created.id;
+      if (save) save();
+      await DiscordRequest(`channels/${controllerId}/pins/${created.id}`, {
+        method: 'PUT',
+      }).catch(() => {});
+      return created.id;
+    } catch (err) {
+      console.warn(`[Controller Summary] Failed to create summary for ${key}:`, err.message);
+      return null;
+    }
+  })();
+
+  summaryLocks.set(key, task);
+  try {
+    return await task;
+  } finally {
+    summaryLocks.delete(key);
+  }
+}
 
 export async function ensureController(guildId, userIdOrUser, store, save) {
   const user = typeof userIdOrUser === 'string' ? { id: userIdOrUser, username: 'user' } : userIdOrUser;
@@ -18,6 +78,7 @@ export async function ensureController(guildId, userIdOrUser, store, save) {
     if (existing) {
       try {
         await DiscordRequest(`channels/${existing}`);
+        await syncControllerSummary(guildId, user.id, store, save);
         return existing;
       } catch (e) {
         if (e.status !== 404) throw e;
@@ -33,6 +94,7 @@ export async function ensureController(guildId, userIdOrUser, store, save) {
         await DiscordRequest(`channels/${recoveredId}`);
         store.users[key] = { ...(store.users[key] || {}), controllerChannelId: recoveredId };
         save();
+        await syncControllerSummary(guildId, user.id, store, save);
         return recoveredId;
       } catch (e) {
         if (e.status !== 404) throw e;
@@ -53,6 +115,7 @@ export async function ensureController(guildId, userIdOrUser, store, save) {
       if (match) {
         store.users[key] = { ...(store.users[key] || {}), controllerChannelId: match.id };
         save();
+        await syncControllerSummary(guildId, user.id, store, save);
         return match.id;
       }
     } catch (e) {
@@ -71,6 +134,7 @@ export async function ensureController(guildId, userIdOrUser, store, save) {
     });
     store.users[key] = { ...(store.users[key] || {}), controllerChannelId: ch.id };
     save();
+    await syncControllerSummary(guildId, user.id, store, save);
     return ch.id;
   })();
 
@@ -83,6 +147,8 @@ export async function ensureController(guildId, userIdOrUser, store, save) {
 }
 
 export async function repostCards(guildId, userId, controllerId, store, save) {
+  await syncControllerSummary(guildId, userId, store, save);
+
   let restored = 0;
   const mine = Object.entries(store.configs || {}).filter(
     ([, c]) => c.userId === userId && c.guildId === guildId
@@ -99,6 +165,7 @@ export async function repostCards(guildId, userId, controllerId, store, save) {
       }
     }
     if (!ok) {
+      if (restored > 0) await sleep(1100);
       c.controllerChannelId = controllerId;
       try {
         const msg = await DiscordRequest(`channels/${controllerId}/messages`, {

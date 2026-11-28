@@ -1,7 +1,14 @@
 // handlers/commands/index.js
 import { COLOR } from '../../config/constants.js';
 import { ephemeral, notice } from '../../ui/primitives.js';
-import { handleHelp, handleDiagnose, handleStatus, handleController } from './diagnostics.js';
+import {
+  handleHelp,
+  handleAdminHelp,
+  handleInspectConfig,
+  handleDiagnose,
+  handleStatus,
+  handleController,
+} from './diagnostics.js';
 import {
   handleListConfigs,
   handleDeleteAllConfigs,
@@ -9,6 +16,8 @@ import {
   handlePauseErrors,
   handleEditDelayAll,
   handlePreviewSpintax,
+  handleExportConfigs,
+  handleImportConfigs,
   handleStartStaggered,
   handleCancelStaggered,
   handleAddConfig,
@@ -28,6 +37,7 @@ import {
 } from './admin.js';
 
 const PUBLIC_OR_ADMIN_COMMANDS = new Set([
+  'admin-help',
   'grant-access',
   'extend-access',
   'revoke-access',
@@ -40,6 +50,8 @@ const PUBLIC_OR_ADMIN_COMMANDS = new Set([
 ]);
 
 const COMMAND_HANDLERS = {
+  'admin-help': handleAdminHelp,
+  'inspect-config': handleInspectConfig,
   diagnose: handleDiagnose,
   status: handleStatus,
   controller: handleController,
@@ -49,6 +61,8 @@ const COMMAND_HANDLERS = {
   'pause-errors': handlePauseErrors,
   'edit-delay-all': handleEditDelayAll,
   'preview-spintax': handlePreviewSpintax,
+  'export-configs': handleExportConfigs,
+  'import-configs': handleImportConfigs,
   'start-staggered': handleStartStaggered,
   'cancel-staggered': handleCancelStaggered,
   'add-config': handleAddConfig,

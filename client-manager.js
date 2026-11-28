@@ -6,6 +6,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 const activeClients = new Map();
 const pendingLogins = new Map();
 const BASE_PROXY_URL = process.env.RESIDENTIAL_PROXY_URL;
+let sweeperInterval = null;
 
 function getUserProxy(userId) {
   if (!BASE_PROXY_URL) return undefined;
@@ -32,16 +33,20 @@ export async function getUserClient(userId, token) {
     if (existingSession.token !== token) {
       try {
         await existingSession.client.destroy();
-      } catch (e) {}
+      } catch {}
       activeClients.delete(userId);
     } else if (existingSession.client.isReady && existingSession.client.isReady()) {
+<<<<<<< HEAD
       existingSession.lastUsedAt = Date.now();
+=======
+      existingSession.lastUsed = Date.now();
+>>>>>>> dev
       return existingSession.client; // Reuse existing healthy client session!
     } else {
       // If client dropped connection, clean it up before re-logging in
       try {
         await existingSession.client.destroy();
-      } catch (e) {}
+      } catch {}
       activeClients.delete(userId);
     }
   }
@@ -56,12 +61,16 @@ export async function getUserClient(userId, token) {
 
   const clientOptions = {
     checkUpdate: false,
+    presence: {
+      status: 'invisible',
+    },
     rest: {
       agent: userProxy ? new ProxyAgent(userProxy) : undefined,
     },
     ws: {
       agent: userProxy ? new HttpsProxyAgent(userProxy) : undefined,
     },
+<<<<<<< HEAD
   };
 
   // Strip unused Discord caches across joined guilds to minimize per-user RAM footprint
@@ -124,6 +133,23 @@ export async function getUserClient(userId, token) {
 
   pendingLogins.set(userId, { token, promise: loginPromise });
   return loginPromise;
+=======
+  });
+
+  client.on('error', (err) => console.error(`[User ${userId}] WebSocket Error:`, err.message));
+
+  try {
+    await client.login(token);
+    try {
+      await client.user?.setStatus('invisible');
+    } catch {}
+    activeClients.set(userId, { client, token, lastUsed: Date.now() });
+    return client;
+  } catch (err) {
+    activeClients.delete(userId);
+    throw new Error(`Failed to login user token: ${err.message}`);
+  }
+>>>>>>> dev
 }
 
 export function stopUserClient(userId) {
@@ -132,19 +158,26 @@ export function stopUserClient(userId) {
   if (session) {
     try {
       session.client.destroy();
-    } catch (e) {}
+    } catch {}
     activeClients.delete(userId);
   }
 }
 
+<<<<<<< HEAD
 // Disconnect idle selfbot WebSockets when a user has 0 running pipelines for 3+ minutes
 export function startIdleClientSweeper(store, idleMs = 3 * 60 * 1000) {
   setInterval(() => {
+=======
+export function startIdleClientSweeper(store, idleMs = 15 * 60 * 1000) {
+  if (sweeperInterval) return;
+  sweeperInterval = setInterval(() => {
+>>>>>>> dev
     const now = Date.now();
     for (const [userId, session] of activeClients.entries()) {
       const hasRunningConfig = Object.values(store.configs || {}).some(
         (c) => c.userId === userId && c.running
       );
+<<<<<<< HEAD
       const hasActiveRollout = Object.values(store.staggered || {}).some(
         (s) => s?.userId === userId && s?.status === 'active'
       );
@@ -156,4 +189,12 @@ export function startIdleClientSweeper(store, idleMs = 3 * 60 * 1000) {
       }
     }
   }, 60 * 1000);
+=======
+      if (!hasRunningConfig && now - (session.lastUsed || 0) > idleMs) {
+        stopUserClient(userId);
+      }
+    }
+  }, 5 * 60 * 1000);
+  if (sweeperInterval.unref) sweeperInterval.unref();
+>>>>>>> dev
 }

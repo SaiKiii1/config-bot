@@ -1,5 +1,5 @@
 // ui/panels.js
-import { COLOR } from '../config/constants.js';
+import { COLOR, getMaxConfigs } from '../config/constants.js';
 import { row, btn, clip, quote, unix, fmtDelay } from './primitives.js';
 
 export function setupPanel(id, d) {
@@ -91,6 +91,73 @@ export function cardPanel(id, c) {
   };
 }
 
+export function controllerSummaryPanel(guildId, userId, store) {
+  const mine = Object.values(store.configs || {}).filter(
+    (c) => c.userId === userId && c.guildId === guildId
+  );
+  const runningCount = mine.filter((c) => c.running).length;
+  const pausedCount = mine.length - runningCount;
+  const errorCount = mine.filter((c) => Boolean(c.lastError)).length;
+  const maxConfigs = getMaxConfigs(userId, store);
+  const slotLimit = maxConfigs === Infinity ? '∞' : maxConfigs;
+
+  const hasToken = Object.keys(store.credentials?.[userId] || {}).length > 0;
+  const ADMIN_ID = process.env.ADMIN_ID;
+  const access = store.access?.[userId];
+
+  let clearanceText = '❌ Inactive';
+  if (userId === ADMIN_ID) {
+    clearanceText = '🛡️ Admin (Unlimited)';
+  } else if (access) {
+    clearanceText =
+      access.expiresAt === 'permanent'
+        ? `🟢 ${access.durationLabel} (Permanent)`
+        : `🟢 ${access.durationLabel} (<t:${unix(access.expiresAt)}:R>)`;
+  }
+
+  const rollout = store.staggered?.[`${guildId}:${userId}`];
+  const fields = [
+    { name: '🟢 RUNNING', value: `**${runningCount}**`, inline: true },
+    { name: '🔴 PAUSED', value: `**${pausedCount}**`, inline: true },
+    { name: '⚠️ ERRORS', value: `**${errorCount}**`, inline: true },
+    { name: '📊 SLOTS', value: `\`${mine.length}/${slotLimit}\``, inline: true },
+    { name: '🔐 VAULT', value: hasToken ? '✅ Active' : '❌ Missing', inline: true },
+    { name: '🛡️ CLEARANCE', value: clearanceText, inline: true },
+  ];
+
+  if (rollout && rollout.status === 'active') {
+    const nextUnix = unix(rollout.nextRunAt || Date.now());
+    fields.push({
+      name: '🚀 STAGGERED ROLLOUT IN PROGRESS',
+      value: `Launched **${rollout.currentRound}/${rollout.totalRounds}** pipeline(s) · Next wave <t:${nextUnix}:R>`,
+      inline: false,
+    });
+  }
+
+  const embedColor =
+    errorCount > 0 ? COLOR.amber : runningCount > 0 ? COLOR.green : COLOR.blurple;
+
+  return {
+    content: '',
+    embeds: [{
+      color: embedColor,
+      title: '🎛️ AUTOMATEX COMMAND CENTER — OVERVIEW',
+      description: `Pinned workspace summary for <@${userId}>.\nUse the quick-action controls below to manage all pipelines at once.`,
+      fields,
+      footer: { text: 'AutomateX Pinned Overview • Use /add-config to provision new pipelines' },
+      timestamp: new Date().toISOString(),
+    }],
+    components: [
+      row(
+        btn('ctrl:start_staggered', '🚀 Start Staggered', 3, pausedCount === 0),
+        btn('ctrl:stop_all', '⏹️ Stop All', 4, runningCount === 0 && rollout?.status !== 'active'),
+        btn('ctrl:pause_errors', '⚠️ Pause Errors', 2, errorCount === 0),
+        btn('ctrl:refresh_all', '🔄 Refresh Overview', 1)
+      ),
+    ],
+  };
+}
+
 export const helpEmbed = (trialDays = 7) => ({
   color: COLOR.blurple,
   title: '🛡️ AutomateX — Command Center & Guide',
@@ -104,38 +171,32 @@ export const helpEmbed = (trialDays = 7) => ({
         '3️⃣ **Controller Panel** — Execute, test, and manage active dispatches.',
     },
     {
-      name: '⚙️ Core User Commands',
+      name: '⚙️ Pipeline & Execution Commands',
       value:
-        '• **`/help`** — Display this documentation and system guide.\n' +
-        '• **`/status`** — View your system telemetry, credential status, and clearance.\n' +
-        '• **`/diagnose`** — Run a diagnostic health check on your token, controller, and failing pipelines.\n' +
-        '• **`/list-configs`** — See all of your active and saved configuration pipelines.\n' +
-        '• **`/delete-all-configs`** — Permanently purge all of your configuration pipelines and controller cards.\n' +
-        '• **`/controller`** — Open or restore your private secured Command Center channel.\n' +
-        '• **`/stop-all`** — Emergency halt all of your running configuration pipelines at once.\n' +
-        '• **`/pause-errors`** — Pause only running pipelines that currently have errors.\n' +
-        '• **`/start-staggered`** — Safely launch all paused configuration pipelines sequentially with a custom delay gap.\n' +
-        '• **`/cancel-staggered`** — Abort an in-progress staggered pipeline rollout immediately.\n' +
-        '• **`/edit-delay-all`** — Bulk-update the interval across all (or paused) pipelines.\n' +
-        '• **`/preview-spintax`** — Dry-run 4 random Spintax variations before going live.\n' +
-        '• **`/add-token`** — Register, list, or purge your account session credentials.\n' +
-        '• **`/add-config`** — Create a new automated posting configuration.\n' +
-        '• **`/duplicate-config`** — Clone an existing pipeline message and interval onto a new channel.\n' +
-        '• **`/allow-copy-config`** — Toggle your controller template sharing status on/off.\n' +
-        '• **`/copy-controller`** — Mirror another operator\'s shared controller pipelines.',
+        '• **`/add-config`** — Create a new automated posting pipeline.\n' +
+        '• **`/duplicate-config`** — Clone an existing pipeline onto a new channel.\n' +
+        '• **`/list-configs`** — Display all active and saved pipelines.\n' +
+        '• **`/start-staggered`** — Launch paused pipelines sequentially in waves.\n' +
+        '• **`/cancel-staggered`** — Abort an in-progress staggered rollout.\n' +
+        '• **`/stop-all`** — Emergency halt all running pipelines at once.\n' +
+        '• **`/pause-errors`** — Pause only running pipelines with errors.\n' +
+        '• **`/edit-delay-all`** — Bulk-update intervals across pipelines.\n' +
+        '• **`/delete-all-configs`** — Permanently delete all pipelines and cards.',
     },
     {
-      name: '🔑 Administration & Management Tools',
+      name: '🔐 Vault, Backup & Telemetry Commands',
       value:
-        '• **`/store`** — Publish the official AutomateX license pricing and store showcase embed *(Admin)*.\n' +
-        '• **`/set-trial-duration`** — Configure the active free trial duration in days *(Admin)*.\n' +
-        '• **`/set-price`** — Configure the base Lifetime Diamond Lock price *(Admin)*.\n' +
-        '• **`/check-access`** — Verify subscription clearance and expiration status of a user *(Admin)*.\n' +
-        '• **`/grant-access`** — Authorize a user with a specific subscription duration tier *(Admin)*.\n' +
-        '• **`/extend-access`** — Add extra time to an active user without wiping their setup *(Admin)*.\n' +
-        '• **`/revoke-access`** — Terminate clearance, purge credentials, and wipe user pipelines *(Admin)*.\n' +
-        '• **`/promotion`** — Broadcast the official AutomateX launch and setup announcement embed *(Admin)*.\n' +
-        '• **`/terms-of-service`** — Publish the official legal terms of service embed *(Admin)*.',
+        '• **`/add-token`** — Register, list, or purge your account session token.\n' +
+        '• **`/controller`** — Open or restore your private Command Center channel.\n' +
+        '• **`/status`** — View system telemetry, rollout progress, and clearance.\n' +
+        '• **`/diagnose`** — Run a health check on your token, controller, and errors.\n' +
+        '• **`/inspect-config`** — Inspect uptime, success rate, and error history of a pipeline.\n' +
+        '• **`/preview-spintax`** — Dry-run 4 random Spintax variations without sending.\n' +
+        '• **`/export-configs`** — Export your pipelines as a downloadable JSON backup.\n' +
+        '• **`/import-configs`** — Restore pipelines from an exported JSON backup.\n' +
+        '• **`/allow-copy-config`** — Toggle template sharing on or off.\n' +
+        '• **`/copy-controller`** — Mirror another operator\'s shared templates.\n' +
+        '• **`/help`** — Display this documentation and system guide.',
     },
     {
       name: '🧭 Server Guide & Channels',
@@ -148,5 +209,34 @@ export const helpEmbed = (trialDays = 7) => ({
     },
   ],
   footer: { text: `AutomateX • Current Trial Duration: ${trialDays} Days` },
+  timestamp: new Date().toISOString(),
+});
+
+export const adminHelpEmbed = (trialDays = 7) => ({
+  color: COLOR.amber,
+  title: '🔑 AutomateX — Administrator Command Reference',
+  description: 'Restricted management commands available only to the configured system administrator.',
+  fields: [
+    {
+      name: '🛡️ Access & Subscription Management',
+      value:
+        '• **`/check-access`** — Verify subscription clearance and expiration status of a user.\n' +
+        '• **`/grant-access`** — Authorize a user with a specific subscription duration tier.\n' +
+        '• **`/extend-access`** — Add extra time to an active user without wiping their setup.\n' +
+        '• **`/revoke-access`** — Terminate clearance, purge credentials, and wipe user pipelines.\n' +
+        '• **`/copy-controller`** — Use optional `target` parameter to mirror configs onto any user.',
+    },
+    {
+      name: '🏪 Store, Pricing & Broadcast Tools',
+      value:
+        '• **`/store`** — Publish the official AutomateX license pricing and store showcase embed.\n' +
+        '• **`/set-trial-duration`** — Configure the active free trial duration in days.\n' +
+        '• **`/set-price`** — Configure the base Lifetime Diamond Lock price (auto-scales tiers).\n' +
+        '• **`/promotion`** — Broadcast the official AutomateX launch announcement embed.\n' +
+        '• **`/terms-of-service`** — Publish the official legal Terms of Service embed.\n' +
+        '• **`/admin-help`** — Display this administrator command reference.',
+    },
+  ],
+  footer: { text: `AutomateX Admin Reference • Active Free Trial: ${trialDays} Days` },
   timestamp: new Date().toISOString(),
 });

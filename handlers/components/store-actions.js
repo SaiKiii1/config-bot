@@ -48,7 +48,11 @@ export async function handleStoreAction(req, res, ctx) {
           {
             name: '🚀 NEXT STEPS & SETUP GUIDE',
             value:
+<<<<<<< HEAD
               '1️⃣ **Register Credential:** Run `/add-token register` to securely vault your account session token.\n2️⃣ **Provision Pipeline:** Run `/add-config name:MyFirstPost` to open your private setup workspace.\n3️⃣ **Command Center:** Control dispatches and view live metrics in your private controller channel.\n\n💬 *Need assistance? Visit <#1567854828670025748> for rules & policies or open a ticket to contact staff.*',
+=======
+              '1️⃣ **Register Credential:** Click **🚀 Launch Setup** in the store channel or run `/add-token register` to vault your session token.\n2️⃣ **Provision Pipeline:** Run `/add-config name:MyFirstPost` to open your private setup workspace.\n3️⃣ **Command Center:** Control dispatches and view live metrics in your private controller channel.\n\n💬 *Need assistance? Visit <#1567854828670025748> for rules & policies or open a ticket to contact staff.*',
+>>>>>>> dev
             inline: false,
           },
         ],
@@ -58,7 +62,8 @@ export async function handleStoreAction(req, res, ctx) {
     }).catch(() => {});
 
     return reply(res, {
-      content: '✅ **Free Trial Activated!** Check your Direct Messages (DMs) for your confirmation details and expiration status.',
+      content: '✅ **Free Trial Activated!** Click **🚀 Launch Setup** below to create your Command Center and register your token right away:',
+      components: [row(btn('onboard:setup', '🚀 Launch Setup', 1))],
     });
   }
 
@@ -239,7 +244,11 @@ export async function handleStoreAction(req, res, ctx) {
         color: COLOR.blurple,
         title: '📖 Complete Step-by-Step Guide — AutomateX',
         fields: [
+<<<<<<< HEAD
           { name: '💬 STEP 1: Register Token', value: 'Run `/add-token register` in your server and input your encrypted account session token.' },
+=======
+          { name: '💬 STEP 1: Register Token', value: 'Click **🚀 Launch Setup** or run `/add-token register` to input your encrypted account session token.' },
+>>>>>>> dev
           { name: '💬 STEP 2: Provision Pipeline', value: 'Run `/add-config name:MY_PIPELINE` to generate a setup workspace.' },
           { name: '💬 STEP 3: Configure Parameters', value: 'Set destination channel ID, dispatch text message, and execution interval.' },
           { name: '💬 STEP 4: Launch Controller', value: 'Execute the pipeline from your private Command Center channel!' },
