@@ -6,10 +6,7 @@ import { DiscordRequest, privateOverwrites } from '../../utils/discord.js';
 import { decryptCredential } from '../../utils/crypto.js';
 import { slug, previewSpintax } from '../../utils/validators.js';
 import { getUserClient } from '../../client-manager.js';
-<<<<<<< HEAD
-=======
 import { syncControllerSummary } from '../../services/controller.js';
->>>>>>> dev
 import {
   stopAllRunnersForUser,
   stopRunner,
@@ -75,10 +72,7 @@ export async function handleStopAll(req, res, ctx) {
   const stopped = stopAllRunnersForUser(guildId, user.id, store, saveStore);
 
   await Promise.allSettled(stopped.map(([id]) => refreshCard(id)));
-<<<<<<< HEAD
-=======
   syncControllerSummary(guildId, user.id, store, saveStore).catch(() => {});
->>>>>>> dev
 
   await editOriginal(token, {
     content: stopped.length
@@ -201,21 +195,6 @@ export function handlePreviewSpintax(req, res, ctx) {
   });
 }
 
-<<<<<<< HEAD
-export function handleStartStaggered(req, res, ctx) {
-  const { user, guildId, options, store, saveStore, mineOf, refreshCard } = ctx;
-  store.staggered ??= {};
-  const rolloutKey = `${guildId}:${user.id}`;
-  const existing = store.staggered[rolloutKey];
-
-  if (existing && existing.status === 'active') {
-    const nextUnix = Math.floor((existing.nextRunAt || Date.now()) / 1000);
-    return ephemeral(
-      res,
-      `⚠️ A staggered rollout is already in progress (**${existing.currentRound}/${existing.totalRounds}** launched, next round <t:${nextUnix}:R>). Run \`/cancel-staggered\` first if you want to abort and restart it.`
-    );
-  }
-=======
 export async function handleExportConfigs(req, res, ctx) {
   const { user, guildId, token, mineOf, editOriginal } = ctx;
   const mine = mineOf(guildId, user.id);
@@ -233,7 +212,6 @@ export async function handleExportConfigs(req, res, ctx) {
     type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
     data: { flags: InteractionResponseFlags.EPHEMERAL },
   });
->>>>>>> dev
 
   const backupPayload = {
     automatexBackup: 1,
@@ -550,14 +528,10 @@ export async function handleDuplicateConfig(req, res, ctx) {
 
   const mine = mineOf(guildId, user.id);
   const matched = mine.find(
-<<<<<<< HEAD
-    ([cfgId, cfg]) => cfgId === sourceQuery || cfg.name.toLowerCase() === sourceQuery.toLowerCase()
-=======
     ([cfgId, cfg]) =>
       cfgId === sourceQuery ||
       cfgId.startsWith(sourceQuery) ||
       cfg.name.toLowerCase() === sourceQuery.toLowerCase()
->>>>>>> dev
   );
 
   if (!matched) {
@@ -602,11 +576,8 @@ export async function handleDuplicateConfig(req, res, ctx) {
       userId: user.id,
       username: user.username,
       guildId,
-<<<<<<< HEAD
-=======
       targetGuildId: ch.guildId || ch.guild?.id || null,
       targetGuildName: ch.guild?.name || null,
->>>>>>> dev
       controllerChannelId: controllerId,
       cardMessageId: null,
       name: clonedName,
@@ -619,10 +590,7 @@ export async function handleDuplicateConfig(req, res, ctx) {
       failed: 0,
       lastSentAt: null,
       lastError: null,
-<<<<<<< HEAD
-=======
       errorHistory: [],
->>>>>>> dev
       createdAt: Date.now(),
     };
 
