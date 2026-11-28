@@ -1,5 +1,5 @@
 // ui/panels.js
-import { COLOR } from '../config/constants.js';
+import { COLOR, getMaxConfigs } from '../config/constants.js';
 import { row, btn, clip, quote, unix, fmtDelay } from './primitives.js';
 
 export function setupPanel(id, d) {
@@ -91,6 +91,73 @@ export function cardPanel(id, c) {
   };
 }
 
+export function controllerSummaryPanel(guildId, userId, store) {
+  const mine = Object.values(store.configs || {}).filter(
+    (c) => c.userId === userId && c.guildId === guildId
+  );
+  const runningCount = mine.filter((c) => c.running).length;
+  const pausedCount = mine.length - runningCount;
+  const errorCount = mine.filter((c) => Boolean(c.lastError)).length;
+  const maxConfigs = getMaxConfigs(userId, store);
+  const slotLimit = maxConfigs === Infinity ? '∞' : maxConfigs;
+
+  const hasToken = Object.keys(store.credentials?.[userId] || {}).length > 0;
+  const ADMIN_ID = process.env.ADMIN_ID;
+  const access = store.access?.[userId];
+
+  let clearanceText = '❌ Inactive';
+  if (userId === ADMIN_ID) {
+    clearanceText = '🛡️ Admin (Unlimited)';
+  } else if (access) {
+    clearanceText =
+      access.expiresAt === 'permanent'
+        ? `🟢 ${access.durationLabel} (Permanent)`
+        : `🟢 ${access.durationLabel} (<t:${unix(access.expiresAt)}:R>)`;
+  }
+
+  const rollout = store.staggered?.[`${guildId}:${userId}`];
+  const fields = [
+    { name: '🟢 RUNNING', value: `**${runningCount}**`, inline: true },
+    { name: '🔴 PAUSED', value: `**${pausedCount}**`, inline: true },
+    { name: '⚠️ ERRORS', value: `**${errorCount}**`, inline: true },
+    { name: '📊 SLOTS', value: `\`${mine.length}/${slotLimit}\``, inline: true },
+    { name: '🔐 VAULT', value: hasToken ? '✅ Active' : '❌ Missing', inline: true },
+    { name: '🛡️ CLEARANCE', value: clearanceText, inline: true },
+  ];
+
+  if (rollout && rollout.status === 'active') {
+    const nextUnix = unix(rollout.nextRunAt || Date.now());
+    fields.push({
+      name: '🚀 STAGGERED ROLLOUT IN PROGRESS',
+      value: `Launched **${rollout.currentRound}/${rollout.totalRounds}** pipeline(s) · Next wave <t:${nextUnix}:R>`,
+      inline: false,
+    });
+  }
+
+  const embedColor =
+    errorCount > 0 ? COLOR.amber : runningCount > 0 ? COLOR.green : COLOR.blurple;
+
+  return {
+    content: '',
+    embeds: [{
+      color: embedColor,
+      title: '🎛️ AUTOMATEX COMMAND CENTER — OVERVIEW',
+      description: `Pinned workspace summary for <@${userId}>.\nUse the quick-action controls below to manage all pipelines at once.`,
+      fields,
+      footer: { text: 'AutomateX Pinned Overview • Use /add-config to provision new pipelines' },
+      timestamp: new Date().toISOString(),
+    }],
+    components: [
+      row(
+        btn('ctrl:start_staggered', '🚀 Start Staggered', 3, pausedCount === 0),
+        btn('ctrl:stop_all', '⏹️ Stop All', 4, runningCount === 0 && rollout?.status !== 'active'),
+        btn('ctrl:pause_errors', '⚠️ Pause Errors', 2, errorCount === 0),
+        btn('ctrl:refresh_all', '🔄 Refresh Overview', 1)
+      ),
+    ],
+  };
+}
+
 export const helpEmbed = (trialDays = 7) => ({
   color: COLOR.blurple,
   title: '🛡️ AutomateX — Command Center & Guide',
@@ -117,13 +184,16 @@ export const helpEmbed = (trialDays = 7) => ({
         '• **`/delete-all-configs`** — Permanently delete all pipelines and cards.',
     },
     {
-      name: '🔐 Vault, Sharing & Telemetry Commands',
+      name: '🔐 Vault, Backup & Telemetry Commands',
       value:
         '• **`/add-token`** — Register, list, or purge your account session token.\n' +
         '• **`/controller`** — Open or restore your private Command Center channel.\n' +
         '• **`/status`** — View system telemetry, rollout progress, and clearance.\n' +
         '• **`/diagnose`** — Run a health check on your token, controller, and errors.\n' +
+        '• **`/inspect-config`** — Inspect uptime, success rate, and error history of a pipeline.\n' +
         '• **`/preview-spintax`** — Dry-run 4 random Spintax variations without sending.\n' +
+        '• **`/export-configs`** — Export your pipelines as a downloadable JSON backup.\n' +
+        '• **`/import-configs`** — Restore pipelines from an exported JSON backup.\n' +
         '• **`/allow-copy-config`** — Toggle template sharing on or off.\n' +
         '• **`/copy-controller`** — Mirror another operator\'s shared templates.\n' +
         '• **`/help`** — Display this documentation and system guide.',
