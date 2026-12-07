@@ -3,33 +3,43 @@ import fetch from 'node-fetch';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
 const API = 'https://discord.com/api/v10';
-const PROXY_URL = process.env.RESIDENTIAL_PROXY_URL;
+const PROXY_URL = process.env.BOT_PROXY_URL || process.env.RESIDENTIAL_PROXY_URL;
 const proxyAgent = PROXY_URL ? new HttpsProxyAgent(PROXY_URL) : null;
 
 const BOT_MIN_GAP_MS = 250;
-let globalBlockedUntil = 0;
+let directGlobalBlockedUntil = 0;
+let proxyGlobalBlockedUntil = 0;
 let botQueueTail = Promise.resolve();
 let lastBotRequestAt = 0;
 
+function getActiveBotBlockRemainingSec() {
+  const now = Date.now();
+  if (now < directGlobalBlockedUntil) {
+    if (!proxyAgent) return Math.ceil((directGlobalBlockedUntil - now) / 1000);
+    if (now < proxyGlobalBlockedUntil) return Math.ceil((proxyGlobalBlockedUntil - now) / 1000);
+  }
+  return 0;
+}
+
 function scheduleBotRequest(endpoint, fn) {
-  if (Date.now() < globalBlockedUntil) {
-    const remainingSec = Math.ceil((globalBlockedUntil - Date.now()) / 1000);
-    const err = new Error(`Discord global rate limit cooldown active (${remainingSec}s remaining).`);
+  const blockedSec = getActiveBotBlockRemainingSec();
+  if (blockedSec > 0) {
+    const err = new Error(`Discord global rate limit cooldown active (${blockedSec}s remaining).`);
     err.status = 429;
     err.code = 0;
     err.isGlobalRateLimit = true;
-    err.retry_after = remainingSec;
+    err.retry_after = blockedSec;
     return Promise.reject(err);
   }
 
   // Do not delay slash-command webhook responses
   if (endpoint.startsWith('webhooks/')) {
-    return fn();
+    return fn(Boolean(proxyAgent && Date.now() < directGlobalBlockedUntil));
   }
 
   const run = async () => {
-    if (Date.now() < globalBlockedUntil) {
-      const remainingSec = Math.ceil((globalBlockedUntil - Date.now()) / 1000);
+    const remainingSec = getActiveBotBlockRemainingSec();
+    if (remainingSec > 0) {
       const err = new Error(`Discord global rate limit cooldown active (${remainingSec}s remaining).`);
       err.status = 429;
       err.code = 0;
@@ -43,7 +53,8 @@ function scheduleBotRequest(endpoint, fn) {
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
     lastBotRequestAt = Date.now();
-    return fn();
+    const useProxy = Boolean(proxyAgent && Date.now() < directGlobalBlockedUntil);
+    return fn(useProxy);
   };
 
   const next = botQueueTail.then(run, run);
@@ -79,7 +90,7 @@ export async function DiscordRequest(endpoint, { method = 'GET', body, token } =
     headers['Sec-Fetch-Site'] = 'same-origin';
   }
 
-  const executeFetch = async () => {
+  const executeFetch = async (useProxy = isUserToken) => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
 
@@ -87,7 +98,7 @@ export async function DiscordRequest(endpoint, { method = 'GET', body, token } =
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
-      ...(isUserToken && proxyAgent ? { agent: proxyAgent } : {}),
+      ...(useProxy && proxyAgent ? { agent: proxyAgent } : {}),
       signal: controller.signal,
     };
 
@@ -109,7 +120,7 @@ export async function DiscordRequest(endpoint, { method = 'GET', body, token } =
           throw err;
         }
 
-        // Global rate limit block (never retry immediately)
+        // Global rate limit block
         const isGlobal =
           isGlobalHeader ||
           data?.global === true ||
@@ -120,7 +131,15 @@ export async function DiscordRequest(endpoint, { method = 'GET', body, token } =
         if (isGlobal) {
           const blockSec = Math.max(Number(data?.retry_after || retryAfterHeader || 15), 15);
           if (!isUserToken) {
-            globalBlockedUntil = Math.max(globalBlockedUntil, Date.now() + Math.ceil(blockSec * 1000));
+            if (!useProxy) {
+              directGlobalBlockedUntil = Math.max(directGlobalBlockedUntil, Date.now() + Math.ceil(blockSec * 1000));
+              if (proxyAgent && Date.now() >= proxyGlobalBlockedUntil) {
+                console.warn(`[API Global Block] Render shared IP blocked (${blockSec}s). Failing over bot calls to proxy...`);
+                return executeFetch(true);
+              }
+            } else {
+              proxyGlobalBlockedUntil = Math.max(proxyGlobalBlockedUntil, Date.now() + Math.ceil(blockSec * 1000));
+            }
           }
           console.error(`[API Global Block] ${endpoint} hit global rate limit. Pausing bot calls for ${blockSec}s.`);
           const err = new Error(`Discord 429 ${method} ${endpoint}: ${JSON.stringify(data)}`);
@@ -158,7 +177,7 @@ export async function DiscordRequest(endpoint, { method = 'GET', body, token } =
     }
   };
 
-  return isUserToken ? executeFetch() : scheduleBotRequest(endpoint, executeFetch);
+  return isUserToken ? executeFetch(true) : scheduleBotRequest(endpoint, executeFetch);
 }
 
 export const editOriginal = (token, body) =>

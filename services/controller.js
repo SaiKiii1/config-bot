@@ -28,7 +28,7 @@ async function performSummarySync(guildId, userId, store, save) {
 
     if (userMeta.summaryMessageId) {
       const isExpired =
-        userMeta.summaryCreatedAt && Date.now() - userMeta.summaryCreatedAt >= SUMMARY_MAX_AGE_MS;
+      !userMeta.summaryCreatedAt || Date.now() - userMeta.summaryCreatedAt >= SUMMARY_MAX_AGE_MS;
 
       if (isExpired) {
         const oldId = userMeta.summaryMessageId;
