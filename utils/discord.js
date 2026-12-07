@@ -6,6 +6,51 @@ const API = 'https://discord.com/api/v10';
 const PROXY_URL = process.env.RESIDENTIAL_PROXY_URL;
 const proxyAgent = PROXY_URL ? new HttpsProxyAgent(PROXY_URL) : null;
 
+const BOT_MIN_GAP_MS = 250;
+let globalBlockedUntil = 0;
+let botQueueTail = Promise.resolve();
+let lastBotRequestAt = 0;
+
+function scheduleBotRequest(endpoint, fn) {
+  if (Date.now() < globalBlockedUntil) {
+    const remainingSec = Math.ceil((globalBlockedUntil - Date.now()) / 1000);
+    const err = new Error(`Discord global rate limit cooldown active (${remainingSec}s remaining).`);
+    err.status = 429;
+    err.code = 0;
+    err.isGlobalRateLimit = true;
+    err.retry_after = remainingSec;
+    return Promise.reject(err);
+  }
+
+  // Do not delay slash-command webhook responses
+  if (endpoint.startsWith('webhooks/')) {
+    return fn();
+  }
+
+  const run = async () => {
+    if (Date.now() < globalBlockedUntil) {
+      const remainingSec = Math.ceil((globalBlockedUntil - Date.now()) / 1000);
+      const err = new Error(`Discord global rate limit cooldown active (${remainingSec}s remaining).`);
+      err.status = 429;
+      err.code = 0;
+      err.isGlobalRateLimit = true;
+      err.retry_after = remainingSec;
+      throw err;
+    }
+
+    const waitMs = Math.max(0, lastBotRequestAt + BOT_MIN_GAP_MS - Date.now());
+    if (waitMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+    lastBotRequestAt = Date.now();
+    return fn();
+  };
+
+  const next = botQueueTail.then(run, run);
+  botQueueTail = next.catch(() => {});
+  return next;
+}
+
 export async function DiscordRequest(endpoint, { method = 'GET', body, token } = {}, retries = 3) {
   const isUserToken = token && !token.startsWith('Bot ');
   const authHeader = token ? token : `Bot ${process.env.DISCORD_TOKEN}`;
@@ -34,56 +79,86 @@ export async function DiscordRequest(endpoint, { method = 'GET', body, token } =
     headers['Sec-Fetch-Site'] = 'same-origin';
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
+  const executeFetch = async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
 
-  const fetchOptions = {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-    ...(isUserToken && proxyAgent ? { agent: proxyAgent } : {}),
-    signal: controller.signal,
-  };
+    const fetchOptions = {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+      ...(isUserToken && proxyAgent ? { agent: proxyAgent } : {}),
+      signal: controller.signal,
+    };
 
-  try {
-    const res = await fetch(`${API}/${endpoint}`, fetchOptions);
-    clearTimeout(timeout);
+    try {
+      const res = await fetch(`${API}/${endpoint}`, fetchOptions);
+      clearTimeout(timeout);
 
-    if (res.status === 429) {
-      const data = await res.json().catch(() => ({}));
+      if (res.status === 429) {
+        const data = await res.json().catch(() => ({}));
+        const retryAfterHeader = Number(res.headers.get('retry-after') || 0);
+        const isGlobalHeader = res.headers.get('x-ratelimit-global') === 'true';
+        const msgLower = String(data?.message || '').toLowerCase();
 
-      // Error 30046 = Maximum edits to messages older than 1 hour reached (never retry)
-      if (data?.code === 30046) {
+        // Error 30046 = Maximum edits to messages older than 1 hour reached (never retry)
+        if (data?.code === 30046 || msgLower.includes('older than 1 hour')) {
+          const err = new Error(`Discord 429 ${method} ${endpoint}: ${JSON.stringify(data)}`);
+          err.status = 429;
+          err.code = 30046;
+          throw err;
+        }
+
+        // Global rate limit block (never retry immediately)
+        const isGlobal =
+          isGlobalHeader ||
+          data?.global === true ||
+          data?.code === 0 ||
+          msgLower.includes('global rate limit') ||
+          msgLower.includes('blocked from accessing our api');
+
+        if (isGlobal) {
+          const blockSec = Math.max(Number(data?.retry_after || retryAfterHeader || 15), 15);
+          if (!isUserToken) {
+            globalBlockedUntil = Math.max(globalBlockedUntil, Date.now() + Math.ceil(blockSec * 1000));
+          }
+          console.error(`[API Global Block] ${endpoint} hit global rate limit. Pausing bot calls for ${blockSec}s.`);
+          const err = new Error(`Discord 429 ${method} ${endpoint}: ${JSON.stringify(data)}`);
+          err.status = 429;
+          err.code = 0;
+          err.isGlobalRateLimit = true;
+          err.retry_after = blockSec;
+          throw err;
+        }
+
+        if (retries > 0) {
+          const retrySec = Math.max(Number(data?.retry_after || retryAfterHeader || 1), 1);
+          const retryAfterMs = Math.ceil(retrySec * 1000);
+          console.warn(`[API Rate Limit] ${endpoint} hit 429. Retrying in ${retryAfterMs}ms...`);
+          await new Promise((resolve) => setTimeout(resolve, retryAfterMs));
+          return DiscordRequest(endpoint, { method, body, token }, retries - 1);
+        }
+
         const err = new Error(`Discord 429 ${method} ${endpoint}: ${JSON.stringify(data)}`);
         err.status = 429;
-        err.code = 30046;
+        err.retry_after = data.retry_after || retryAfterHeader;
         throw err;
       }
 
-      if (retries > 0) {
-        const retryAfterMs = Math.ceil((data.retry_after || 1) * 1000);
-        console.warn(`[API Rate Limit] ${endpoint} hit 429. Retrying in ${retryAfterMs}ms...`);
-        await new Promise((resolve) => setTimeout(resolve, retryAfterMs));
-        return DiscordRequest(endpoint, { method, body, token }, retries - 1);
+      if (!res.ok) {
+        const text = await res.text();
+        const err = new Error(`Discord ${res.status} ${method} ${endpoint}: ${text}`);
+        err.status = res.status;
+        throw err;
       }
-
-      const err = new Error(`Discord 429 ${method} ${endpoint}: ${JSON.stringify(data)}`);
-      err.status = 429;
-      err.retry_after = data.retry_after;
+      return res.status === 204 ? null : res.json();
+    } catch (err) {
+      clearTimeout(timeout);
       throw err;
     }
+  };
 
-    if (!res.ok) {
-      const text = await res.text();
-      const err = new Error(`Discord ${res.status} ${method} ${endpoint}: ${text}`);
-      err.status = res.status;
-      throw err;
-    }
-    return res.status === 204 ? null : res.json();
-  } catch (err) {
-    clearTimeout(timeout);
-    throw err;
-  }
+  return isUserToken ? executeFetch() : scheduleBotRequest(endpoint, executeFetch);
 }
 
 export const editOriginal = (token, body) =>
