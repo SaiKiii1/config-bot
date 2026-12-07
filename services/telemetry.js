@@ -3,35 +3,17 @@ import { AUTO_SYNC_INTERVAL_MS, TELEMETRY_EDIT_INTERVAL_MS } from '../config/con
 import { DiscordRequest } from '../utils/discord.js';
 import { cardPanel } from '../ui/panels.js';
 
-const CARD_MAX_AGE_MS = 50 * 60 * 1000; // Rotate card messages before Discord's 1h 30046 edit cap
+const CARD_EDIT_WINDOW_MS = 55 * 60 * 1000; // Stop background PATCH edits before Discord's 1h 30046 limit
 const MIN_EDIT_SPACING_MS = Math.max(Number(TELEMETRY_EDIT_INTERVAL_MS || 1200), 1200);
 
 export function createTelemetry(store, save) {
   const lastCardEditAt = new Map();
   const lastInitialSendSyncedAt = new Map();
   const pendingForceIds = new Set();
+  const lockedCardMessageIds = new Set();
   const telemetryQueue = [];
   const queuedCardIds = new Set();
   let isProcessingTelemetry = false;
-
-  async function replaceCardMessage(id, c) {
-    const oldMessageId = c.cardMessageId;
-    const created = await DiscordRequest(`channels/${c.controllerChannelId}/messages`, {
-      method: 'POST',
-      body: cardPanel(id, c),
-    });
-    c.cardMessageId = created.id;
-    c.cardCreatedAt = Date.now();
-    lastCardEditAt.set(id, Date.now());
-    if (save) save();
-
-    if (oldMessageId && oldMessageId !== created.id) {
-      DiscordRequest(`channels/${c.controllerChannelId}/messages/${oldMessageId}`, {
-        method: 'DELETE',
-      }).catch(() => {});
-    }
-    return created.id;
-  }
 
   async function processTelemetryQueue() {
     if (isProcessingTelemetry) return;
@@ -49,59 +31,53 @@ export function createTelemetry(store, save) {
       if (c?.cardMessageId && c?.controllerChannelId) {
         const lastEdit = lastCardEditAt.get(id) || 0;
         const withinThrottleWindow = !isForced && Date.now() - lastEdit < AUTO_SYNC_INTERVAL_MS;
+        const isPastEditWindow =
+          lockedCardMessageIds.has(c.cardMessageId) ||
+          (c.cardCreatedAt && Date.now() - c.cardCreatedAt >= CARD_EDIT_WINDOW_MS);
 
-        if (!withinThrottleWindow) {
-          const isCardExpired = c.cardCreatedAt && Date.now() - c.cardCreatedAt >= CARD_MAX_AGE_MS;
+        // Keep existing card in place without reposting once it reaches Discord's 1-hour edit cap
+        if (!withinThrottleWindow && !isPastEditWindow) {
+          try {
+            await DiscordRequest(`channels/${c.controllerChannelId}/messages/${c.cardMessageId}`, {
+              method: 'PATCH',
+              body: cardPanel(id, c),
+            });
+            lastCardEditAt.set(id, Date.now());
+            if (!c.cardCreatedAt) {
+              c.cardCreatedAt = Date.now();
+              if (save) save();
+            }
+          } catch (err) {
+            const code = err?.code || err?.rawError?.code;
+            const msgText = String(err?.message || '');
+            const isGlobal =
+              err?.isGlobalRateLimit ||
+              code === 0 ||
+              msgText.toLowerCase().includes('global rate limit') ||
+              msgText.toLowerCase().includes('blocked from accessing our api');
+            const hitEditLimit =
+              code === 30046 || msgText.includes('30046') || msgText.includes('older than 1 hour');
+            const missingMsg = err?.status === 404 || code === 10008 || msgText.includes('10008');
 
-          if (isCardExpired) {
-            await replaceCardMessage(id, c);
-            console.log(`[Telemetry] Rotated aged card ${id} to fresh message ${c.cardMessageId}.`);
-          } else {
-            try {
-              await DiscordRequest(`channels/${c.controllerChannelId}/messages/${c.cardMessageId}`, {
-                method: 'PATCH',
-                body: cardPanel(id, c),
-              });
-              lastCardEditAt.set(id, Date.now());
-              if (!c.cardCreatedAt) {
-                c.cardCreatedAt = Date.now();
-                if (save) save();
-              }
-            } catch (err) {
-              const code = err?.code || err?.rawError?.code;
-              const msgText = String(err?.message || '');
-              const isGlobal =
-                err?.isGlobalRateLimit ||
-                code === 0 ||
-                msgText.toLowerCase().includes('global rate limit') ||
-                msgText.toLowerCase().includes('blocked from accessing our api');
-              const hitEditLimit =
-                code === 30046 || msgText.includes('30046') || msgText.includes('older than 1 hour');
-              const missingMsg = err?.status === 404 || code === 10008 || msgText.includes('10008');
-
-              if (isGlobal) {
-                const retrySec = Number(err?.retry_after || 15);
-                nextDelay = Math.max(15000, Math.ceil(retrySec * 1000));
-                console.warn(`[Telemetry] Global rate limit active; pausing queue for ${nextDelay}ms.`);
-              } else if (hitEditLimit || missingMsg) {
-                try {
-                  await replaceCardMessage(id, c);
-                  console.log(`[Telemetry] Replaced card ${id} with fresh message ${c.cardMessageId} (30046/missing recovery).`);
-                } catch (replaceErr) {
-                  if (replaceErr?.status === 404 || replaceErr?.code === 10003) {
-                    c.cardMessageId = null;
-                    c.cardCreatedAt = null;
-                    if (save) save();
-                  }
-                  console.warn(`[Telemetry] Failed to replace card ${id}:`, replaceErr.message);
-                }
-              } else if (err?.status === 429) {
-                const retrySec = Number(err?.retry_after || err?.rawError?.retry_after || 5);
-                nextDelay = Math.max(MIN_EDIT_SPACING_MS, Math.ceil(retrySec * 1000) + 500);
-                console.warn(`[Telemetry] Rate limited on card ${id}; backing off ${nextDelay}ms.`);
-              } else {
-                console.error(`Failed to refresh telemetry card ${id}:`, msgText);
-              }
+            if (isGlobal) {
+              const retrySec = Number(err?.retry_after || 15);
+              nextDelay = Math.max(15000, Math.ceil(retrySec * 1000));
+              console.warn(`[Telemetry] Global rate limit active; pausing queue for ${nextDelay}ms.`);
+            } else if (hitEditLimit) {
+              lockedCardMessageIds.add(c.cardMessageId);
+              console.log(`[Telemetry] Card ${id} reached 1h edit limit (30046); keeping existing card in place.`);
+            } else if (missingMsg) {
+              lockedCardMessageIds.delete(c.cardMessageId);
+              c.cardMessageId = null;
+              c.cardCreatedAt = null;
+              if (save) save();
+              console.warn(`[Telemetry] Card ${id} message missing (404/10008); cleared stale message ID.`);
+            } else if (err?.status === 429) {
+              const retrySec = Number(err?.retry_after || err?.rawError?.retry_after || 5);
+              nextDelay = Math.max(MIN_EDIT_SPACING_MS, Math.ceil(retrySec * 1000) + 500);
+              console.warn(`[Telemetry] Rate limited on card ${id}; backing off ${nextDelay}ms.`);
+            } else {
+              console.error(`Failed to refresh telemetry card ${id}:`, msgText);
             }
           }
         }
@@ -120,6 +96,13 @@ export function createTelemetry(store, save) {
   const refreshCard = async (id, { force = true } = {}) => {
     const c = store.configs[id];
     if (!c?.cardMessageId || !c?.controllerChannelId) return;
+
+    if (
+      lockedCardMessageIds.has(c.cardMessageId) ||
+      (c.cardCreatedAt && Date.now() - c.cardCreatedAt >= CARD_EDIT_WINDOW_MS)
+    ) {
+      return;
+    }
 
     const isFirstSendAfterStart =
       !force &&
