@@ -80,7 +80,7 @@ async function sendStaggeredCompletionSummary(snapshot, store) {
     { name: '🚀 Pipelines Launched', value: `**${totalLaunched}/${effectiveTotal}**`, inline: true },
     { name: '✅ Initial Send OK', value: `**${sentCount}**`, inline: true },
     { name: '❌ Failed / Issues', value: `**${failedItems.length}**`, inline: true },
-    { name: '⏱ Total Rollout Time', value: `\`${durationText}\``, inline: true },
+    { name: '⏱️ Total Rollout Time', value: `\`${durationText}\``, inline: true },
   ];
 
   if (inFlightCount > 0) {
@@ -97,14 +97,14 @@ async function sendStaggeredCompletionSummary(snapshot, store) {
     });
   }
 
-  const msg = await DiscordRequest(`channels/${controllerChannelId}/messages`, {
+  await DiscordRequest(`channels/${controllerChannelId}/messages`, {
     method: 'POST',
     body: {
       content: `<@${userId}>`,
       allowed_mentions: { users: [userId] },
       embeds: [{
         color: embedColor,
-        title: '🏁 STAGGERED ROLLOUT COMPLETE',
+        title: '🎉 STAGGERED ROLLOUT COMPLETE',
         description:
           'All queued pipelines in your `/start-staggered` wave have finished launching and are now running on their scheduled intervals.',
         fields,
@@ -116,15 +116,6 @@ async function sendStaggeredCompletionSummary(snapshot, store) {
     console.warn(`[Staggered] Could not send completion summary to ${controllerChannelId}:`, err.message);
     return null;
   });
-
-  if (msg?.id) {
-    const deleteHandle = setTimeout(() => {
-      DiscordRequest(`channels/${controllerChannelId}/messages/${msg.id}`, {
-        method: 'DELETE',
-      }).catch(() => {});
-    }, 15000);
-    if (deleteHandle.unref) deleteHandle.unref();
-  }
 }
 
 async function executeStaggeredRound(rolloutKey, store, saveStore, refreshCardCallback) {
