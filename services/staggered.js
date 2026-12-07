@@ -202,7 +202,7 @@ async function executeStaggeredRound(rolloutKey, store, saveStore, refreshCardCa
         sendStaggeredCompletionSummary(snapshot, store).catch((err) => {
           console.error(`[Staggered] Summary error for ${rolloutKey}:`, err.message);
         });
-      }, 8500);
+      }, 14000);
       completionTimers.set(rolloutKey, summaryHandle);
     }
   } else {

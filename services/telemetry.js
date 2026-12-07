@@ -3,14 +3,14 @@ import { AUTO_SYNC_INTERVAL_MS, TELEMETRY_EDIT_INTERVAL_MS } from '../config/con
 import { DiscordRequest } from '../utils/discord.js';
 import { cardPanel } from '../ui/panels.js';
 
-const CARD_EDIT_WINDOW_MS = 55 * 60 * 1000; // Stop background PATCH edits before Discord's 1h 30046 limit
+const EDIT_30046_COOLDOWN_MS = 15 * 60 * 1000;
 const MIN_EDIT_SPACING_MS = Math.max(Number(TELEMETRY_EDIT_INTERVAL_MS || 1200), 1200);
 
 export function createTelemetry(store, save) {
   const lastCardEditAt = new Map();
   const lastInitialSendSyncedAt = new Map();
   const pendingForceIds = new Set();
-  const lockedCardMessageIds = new Set();
+  const cardCooldownUntil = new Map();
   const telemetryQueue = [];
   const queuedCardIds = new Set();
   let isProcessingTelemetry = false;
@@ -31,18 +31,17 @@ export function createTelemetry(store, save) {
       if (c?.cardMessageId && c?.controllerChannelId) {
         const lastEdit = lastCardEditAt.get(id) || 0;
         const withinThrottleWindow = !isForced && Date.now() - lastEdit < AUTO_SYNC_INTERVAL_MS;
-        const isPastEditWindow =
-          lockedCardMessageIds.has(c.cardMessageId) ||
-          (c.cardCreatedAt && Date.now() - c.cardCreatedAt >= CARD_EDIT_WINDOW_MS);
+        const cooldownEnd = cardCooldownUntil.get(c.cardMessageId) || 0;
+        const isCoolingDown = Date.now() < cooldownEnd;
 
-        // Keep existing card in place without reposting once it reaches Discord's 1-hour edit cap
-        if (!withinThrottleWindow && !isPastEditWindow) {
+        if (!withinThrottleWindow && !isCoolingDown) {
           try {
             await DiscordRequest(`channels/${c.controllerChannelId}/messages/${c.cardMessageId}`, {
               method: 'PATCH',
               body: cardPanel(id, c),
             });
             lastCardEditAt.set(id, Date.now());
+            cardCooldownUntil.delete(c.cardMessageId);
             if (!c.cardCreatedAt) {
               c.cardCreatedAt = Date.now();
               if (save) save();
@@ -64,10 +63,10 @@ export function createTelemetry(store, save) {
               nextDelay = Math.max(15000, Math.ceil(retrySec * 1000));
               console.warn(`[Telemetry] Global rate limit active; pausing queue for ${nextDelay}ms.`);
             } else if (hitEditLimit) {
-              lockedCardMessageIds.add(c.cardMessageId);
-              console.log(`[Telemetry] Card ${id} reached 1h edit limit (30046); keeping existing card in place.`);
+              cardCooldownUntil.set(c.cardMessageId, Date.now() + EDIT_30046_COOLDOWN_MS);
+              console.log(`[Telemetry] Card ${id} hit 1h edit rate limit (30046); cooling down 15m.`);
             } else if (missingMsg) {
-              lockedCardMessageIds.delete(c.cardMessageId);
+              cardCooldownUntil.delete(c.cardMessageId);
               c.cardMessageId = null;
               c.cardCreatedAt = null;
               if (save) save();
@@ -97,12 +96,8 @@ export function createTelemetry(store, save) {
     const c = store.configs[id];
     if (!c?.cardMessageId || !c?.controllerChannelId) return;
 
-    if (
-      lockedCardMessageIds.has(c.cardMessageId) ||
-      (c.cardCreatedAt && Date.now() - c.cardCreatedAt >= CARD_EDIT_WINDOW_MS)
-    ) {
-      return;
-    }
+    const cooldownEnd = cardCooldownUntil.get(c.cardMessageId) || 0;
+    if (Date.now() < cooldownEnd) return;
 
     const isFirstSendAfterStart =
       !force &&

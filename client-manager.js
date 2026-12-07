@@ -79,8 +79,11 @@ function createRestFallbackClient(userId, token) {
         if (!info?.id) throw new Error('Target channel inaccessible.');
         channelCache.set(channelId, { data: info, fetchedAt: Date.now() });
 
+        const mappedType = info.type === 5 ? 'GUILD_NEWS' : info.type === 0 ? 'GUILD_TEXT' : info.type;
+
         return {
           id: info.id,
+          type: mappedType,
           guildId: info.guild_id || null,
           guild: info.guild_id ? { id: info.guild_id, name: null } : null,
           sendTyping: () => restCall(`channels/${channelId}/typing`, { method: 'POST' }),
