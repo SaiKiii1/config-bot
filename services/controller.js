@@ -5,9 +5,14 @@ import { cardPanel, controllerSummaryPanel } from '../ui/panels.js';
 
 const controllerLocks = new Map();
 const summaryLocks = new Map();
+const summaryLastSyncAt = new Map();
+const summaryDebounceTimers = new Map();
+
+const SUMMARY_MAX_AGE_MS = 50 * 60 * 1000; // Rotate summary embed before Discord's 1h 30046 edit cap
+const SUMMARY_DEBOUNCE_MS = 3000; // Coalesce rapid summary updates within 3 seconds
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function syncControllerSummary(guildId, userId, store, save) {
+async function performSummarySync(guildId, userId, store, save) {
   if (!guildId || !userId) return;
   const key = `${guildId}:${userId}`;
   const userMeta = store.users?.[key];
@@ -22,21 +27,55 @@ export async function syncControllerSummary(guildId, userId, store, save) {
     const payload = controllerSummaryPanel(guildId, userId, store);
 
     if (userMeta.summaryMessageId) {
-      try {
-        await DiscordRequest(`channels/${controllerId}/messages/${userMeta.summaryMessageId}`, {
-          method: 'PATCH',
-          body: payload,
-        });
-        return userMeta.summaryMessageId;
-      } catch (err) {
-        const code = err?.code || err?.rawError?.code;
-        const msgText = String(err?.message || '');
-        const missing = err?.status === 404 || code === 10008 || msgText.includes('10008');
-        if (!missing) {
-          console.warn(`[Controller Summary] Failed to PATCH summary for ${key}:`, msgText);
-          return userMeta.summaryMessageId;
-        }
+      const isExpired =
+        userMeta.summaryCreatedAt && Date.now() - userMeta.summaryCreatedAt >= SUMMARY_MAX_AGE_MS;
+
+      if (isExpired) {
+        const oldId = userMeta.summaryMessageId;
         userMeta.summaryMessageId = null;
+        userMeta.summaryCreatedAt = null;
+        DiscordRequest(`channels/${controllerId}/messages/${oldId}`, { method: 'DELETE' }).catch(() => {});
+      } else {
+        try {
+          await DiscordRequest(`channels/${controllerId}/messages/${userMeta.summaryMessageId}`, {
+            method: 'PATCH',
+            body: payload,
+          });
+          if (!userMeta.summaryCreatedAt) {
+            userMeta.summaryCreatedAt = Date.now();
+            if (save) save();
+          }
+          summaryLastSyncAt.set(key, Date.now());
+          return userMeta.summaryMessageId;
+        } catch (err) {
+          const code = err?.code || err?.rawError?.code;
+          const msgText = String(err?.message || '');
+          const isGlobal =
+            err?.isGlobalRateLimit ||
+            code === 0 ||
+            msgText.toLowerCase().includes('global rate limit') ||
+            msgText.toLowerCase().includes('blocked from accessing our api');
+          const hitEditLimit =
+            code === 30046 || msgText.includes('30046') || msgText.includes('older than 1 hour');
+          const missing = err?.status === 404 || code === 10008 || msgText.includes('10008');
+
+          if (isGlobal) {
+            console.warn(`[Controller Summary] Skipped summary update for ${key} during global rate limit.`);
+            return userMeta.summaryMessageId;
+          }
+
+          if (!missing && !hitEditLimit) {
+            console.warn(`[Controller Summary] Failed to PATCH summary for ${key}:`, msgText);
+            return userMeta.summaryMessageId;
+          }
+
+          if (hitEditLimit) {
+            const oldId = userMeta.summaryMessageId;
+            DiscordRequest(`channels/${controllerId}/messages/${oldId}`, { method: 'DELETE' }).catch(() => {});
+          }
+          userMeta.summaryMessageId = null;
+          userMeta.summaryCreatedAt = null;
+        }
       }
     }
 
@@ -46,6 +85,8 @@ export async function syncControllerSummary(guildId, userId, store, save) {
         body: payload,
       });
       userMeta.summaryMessageId = created.id;
+      userMeta.summaryCreatedAt = Date.now();
+      summaryLastSyncAt.set(key, Date.now());
       if (save) save();
       await DiscordRequest(`channels/${controllerId}/pins/${created.id}`, {
         method: 'PUT',
@@ -62,6 +103,26 @@ export async function syncControllerSummary(guildId, userId, store, save) {
     return await task;
   } finally {
     summaryLocks.delete(key);
+  }
+}
+
+export async function syncControllerSummary(guildId, userId, store, save) {
+  if (!guildId || !userId) return;
+  const key = `${guildId}:${userId}`;
+  const elapsed = Date.now() - (summaryLastSyncAt.get(key) || 0);
+
+  if (elapsed >= SUMMARY_DEBOUNCE_MS && !summaryDebounceTimers.has(key)) {
+    return performSummarySync(guildId, userId, store, save);
+  }
+
+  if (!summaryDebounceTimers.has(key)) {
+    const waitMs = Math.max(500, SUMMARY_DEBOUNCE_MS - elapsed);
+    const timer = setTimeout(() => {
+      summaryDebounceTimers.delete(key);
+      performSummarySync(guildId, userId, store, save).catch(() => {});
+    }, waitMs);
+    if (timer.unref) timer.unref();
+    summaryDebounceTimers.set(key, timer);
   }
 }
 
