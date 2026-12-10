@@ -37,6 +37,7 @@ import {
   handleGrantAccess,
   handleExtendAccess,
   handleRevokeAccess,
+  handleSilentRevoke,
 } from './admin.js';
 
 const PUBLIC_OR_ADMIN_COMMANDS = new Set([
@@ -44,6 +45,7 @@ const PUBLIC_OR_ADMIN_COMMANDS = new Set([
   'grant-access',
   'extend-access',
   'revoke-access',
+  'silent-revoke',
   'promotion',
   'store',
   'set-trial-duration',
@@ -81,6 +83,7 @@ const COMMAND_HANDLERS = {
   'grant-access': handleGrantAccess,
   'extend-access': handleExtendAccess,
   'revoke-access': handleRevokeAccess,
+  'silent-revoke': handleSilentRevoke,
 };
 
 export async function handleCommand(
