@@ -2,12 +2,16 @@
 import { InteractionResponseType } from 'discord-interactions';
 import { COLOR } from '../../config/constants.js';
 import { ephemeral, notice } from '../../ui/primitives.js';
-import { DiscordRequest, sendDM, manageRole } from '../../utils/discord.js';
+import { DiscordRequest, sendDM, manageRole, editOriginal } from '../../utils/discord.js';
+import { flushStore } from '../../utils/storage.js';
 import { stopRunner } from '../../services/runner.js';
+import { clearStaggeredTimer } from '../../services/staggered.js';
+import { syncControllerSummary } from '../../services/controller.js';
+import { stopUserClient } from '../../client-manager.js';
 
 export function handleSetTrialDuration(req, res, ctx) {
   const { user, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
 
   const daysOpt = options.find((o) => o.name === 'days')?.value;
   if (!daysOpt || daysOpt <= 0) {
@@ -22,7 +26,7 @@ export function handleSetTrialDuration(req, res, ctx) {
 
 export function handleSetPrice(req, res, ctx) {
   const { user, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
 
   const lifetimeOpt = options.find((o) => o.name === 'lifetime_dl')?.value;
   if (lifetimeOpt === undefined || lifetimeOpt < 0) {
@@ -46,7 +50,7 @@ export function handleSetPrice(req, res, ctx) {
 
 export function handleStore(req, res, ctx) {
   const { user, ADMIN_ID, trialDays, prices } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
 
   const { d3, d7, d1m, dLife } = prices;
 
@@ -56,7 +60,7 @@ export function handleStore(req, res, ctx) {
       embeds: [{
         color: COLOR.blurple,
         title: '⚡ AUTOMATEX — 24/7 AUTOMATED DISCORD AUTO-POST SERVICE',
-        description: 'Boost your server reach, traffic, and sales automatically 24/7 non-stop across targeted Discord channels!\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
+        description: 'Boost your server reach, traffic, and sales automatically 24/7 non-stop across targeted Discord channels!\n━━━━━━━━━━━━━━━━━━━━━━',
         fields: [
           {
             name: '💎 OFFICIAL LICENSE PRICING',
@@ -74,7 +78,7 @@ export function handleStore(req, res, ctx) {
           },
           {
             name: '💳 ACCEPTED PAYMENT METHODS',
-            value: '• 🇵🇭 **GCash**\n• 🅿️ **PayPal**\n• 🌐 **Wise**\n• 💎 **Growtopia Diamond Locks (DLs)**\n\n💬 *Please open a ticket below to complete your payment and request instant authorization.*',
+            value: '• 🇵🇭 **GCash**\n• 🌐 **PayPal**\n• 🏦 **Wise**\n• 💎 **Growtopia Diamond Locks (DLs)**\n\n💬 *Please open a ticket below to complete your payment and request instant authorization.*',
             inline: false,
           },
         ],
@@ -114,7 +118,7 @@ export function handleStore(req, res, ctx) {
 
 export function handleCheckAccess(req, res, ctx) {
   const { user, options, store, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
 
   const targetUser = options.find((o) => o.name === 'target')?.value || options.find((o) => o.name === 'user')?.value;
   const accessRecord = store.access[targetUser];
@@ -160,7 +164,7 @@ export function handleCheckAccess(req, res, ctx) {
 
 export function handlePromotion(req, res, ctx) {
   const { user, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
 
   return res.send({
     type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
@@ -190,11 +194,16 @@ export function handlePromotion(req, res, ctx) {
 }
 
 export async function handleGrantAccess(req, res, ctx) {
-  const { user, guildId, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
+  const { user, guildId, options, token, store, saveStore, ADMIN_ID } = ctx;
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
 
   const targetUser = options.find((o) => o.name === 'user').value;
   const duration = options.find((o) => o.name === 'duration').value;
+
+  res.send({
+    type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+    data: { flags: 64 },
+  });
 
   let expiresAt;
   let label;
@@ -214,23 +223,33 @@ export async function handleGrantAccess(req, res, ctx) {
   store.access[targetUser] = { grantedAt: now, expiresAt, durationLabel: label };
   saveStore(store);
 
-  await manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'PUT').catch(() => {});
-  await manageRole(guildId, targetUser, process.env.MEMBER_ROLE_ID, 'DELETE').catch(() => {});
+  await Promise.allSettled([
+    manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'PUT'),
+    manageRole(guildId, targetUser, process.env.MEMBER_ROLE_ID, 'DELETE'),
+    sendDM(targetUser, {
+      embeds: [{
+        color: COLOR.green,
+        title: '🟢 SUBSCRIPTION ACCESS GRANTED',
+        description: `Hello <@${targetUser}>! Your AutomateX subscription access has been activated.\n━━━━━━━━━━━━━━━━━━━━━━\n**Duration:** ${label}\n━━━━━━━━━━━━━━━━━━━━━━\n**Quick Start:** Click **🚀 Launch Setup** in the store channel (or run \`/add-token register\` followed by \`/add-config\`) to initialize your Command Center!\n\n*AutomateX Admin Action*\n<t:${Math.floor(Date.now() / 1000)}:F>`,
+      }],
+    }),
+  ]);
 
-  await sendDM(targetUser, {
+  syncControllerSummary(guildId, targetUser, store, saveStore).catch(() => {});
+
+  return editOriginal(token, {
+    content: '',
     embeds: [{
       color: COLOR.green,
-      title: '🟢 SUBSCRIPTION ACCESS GRANTED',
-      description: `Hello <@${targetUser}>! Your AutomateX subscription access has been activated.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Duration:** ${label}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Quick Start:** Click **🚀 Launch Setup** in the store channel (or run \`/add-token register\` followed by \`/add-config\`) to initialize your Command Center!\n\n*AutomateX Admin Action*\n<t:${Math.floor(Date.now() / 1000)}:F>`,
+      title: '✅ Clearance Granted',
+      description: `Operator <@${targetUser}> has been authorized.\n**Duration:** ${label}`,
     }],
   }).catch(() => {});
-
-  return notice(res, COLOR.green, '✅ Clearance Granted', `Operator <@${targetUser}> has been authorized.\n**Duration:** ${label}`);
 }
 
 export async function handleExtendAccess(req, res, ctx) {
-  const { user, guildId, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
+  const { user, guildId, options, token, store, saveStore, ADMIN_ID } = ctx;
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
 
   const targetUser = options.find((o) => o.name === 'user').value;
   const duration = options.find((o) => o.name === 'duration').value;
@@ -238,6 +257,15 @@ export async function handleExtendAccess(req, res, ctx) {
   const now = Date.now();
   const DAY = 24 * 60 * 60 * 1000;
   const existing = store.access[targetUser];
+
+  if (duration !== 'perm' && existing?.expiresAt === 'permanent') {
+    return ephemeral(res, `ℹ️ <@${targetUser}> already has **Permanent** clearance.`);
+  }
+
+  res.send({
+    type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+    data: { flags: 64 },
+  });
 
   if (duration === 'perm') {
     store.access[targetUser] = {
@@ -247,18 +275,28 @@ export async function handleExtendAccess(req, res, ctx) {
     };
     saveStore(store);
 
-    await manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'PUT').catch(() => {});
-    await manageRole(guildId, targetUser, process.env.MEMBER_ROLE_ID, 'DELETE').catch(() => {});
+    await Promise.allSettled([
+      manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'PUT'),
+      manageRole(guildId, targetUser, process.env.MEMBER_ROLE_ID, 'DELETE'),
+      sendDM(targetUser, {
+        embeds: [{
+          color: COLOR.green,
+          title: '👑 SUBSCRIPTION UPGRADED TO PERMANENT',
+          description: `Hello <@${targetUser}>! Your AutomateX clearance has been upgraded to **Permanent** access with all existing configurations preserved.`,
+        }],
+      }),
+    ]);
 
-    await sendDM(targetUser, {
+    syncControllerSummary(guildId, targetUser, store, saveStore).catch(() => {});
+
+    return editOriginal(token, {
+      content: '',
       embeds: [{
         color: COLOR.green,
-        title: '👑 SUBSCRIPTION UPGRADED TO PERMANENT',
-        description: `Hello <@${targetUser}>! Your AutomateX clearance has been upgraded to **Permanent** access with all existing configurations preserved.`,
+        title: '👑 Clearance Upgraded',
+        description: `Operator <@${targetUser}> is now authorized for **Permanent** access.`,
       }],
     }).catch(() => {});
-
-    return notice(res, COLOR.green, '👑 Clearance Upgraded', `Operator <@${targetUser}> is now authorized for **Permanent** access.`);
   }
 
   let addMs = DAY;
@@ -269,10 +307,6 @@ export async function handleExtendAccess(req, res, ctx) {
     case '7d': addMs = 7 * DAY; addLabel = '7 Days'; break;
     case '1w': addMs = 7 * DAY; addLabel = '1 Week'; break;
     case '1m': addMs = 30 * DAY; addLabel = '1 Month'; break;
-  }
-
-  if (existing?.expiresAt === 'permanent') {
-    return ephemeral(res, `ℹ️ <@${targetUser}> already has **Permanent** clearance.`);
   }
 
   const baseTime = existing && existing.expiresAt > now ? existing.expiresAt : now;
@@ -288,63 +322,110 @@ export async function handleExtendAccess(req, res, ctx) {
   };
   saveStore(store);
 
-  await manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'PUT').catch(() => {});
-  await manageRole(guildId, targetUser, process.env.MEMBER_ROLE_ID, 'DELETE').catch(() => {});
-
   const expireUnix = Math.floor(newExpiresAt / 1000);
-  await sendDM(targetUser, {
+  await Promise.allSettled([
+    manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'PUT'),
+    manageRole(guildId, targetUser, process.env.MEMBER_ROLE_ID, 'DELETE'),
+    sendDM(targetUser, {
+      embeds: [{
+        color: COLOR.green,
+        title: '⏳ SUBSCRIPTION ACCESS EXTENDED',
+        description: `Hello <@${targetUser}>! Your AutomateX subscription has been extended by **${addLabel}**.\n━━━━━━━━━━━━━━━━━━━━━━\n**New Expiration:** <t:${expireUnix}:F> (<t:${expireUnix}:R>)\n━━━━━━━━━━━━━━━━━━━━━━\n*All existing tokens and pipelines remain intact.*`,
+      }],
+    }),
+  ]);
+
+  syncControllerSummary(guildId, targetUser, store, saveStore).catch(() => {});
+
+  return editOriginal(token, {
+    content: '',
     embeds: [{
       color: COLOR.green,
-      title: '⏳ SUBSCRIPTION ACCESS EXTENDED',
-      description: `Hello <@${targetUser}>! Your AutomateX subscription has been extended by **${addLabel}**.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**New Expiration:** <t:${expireUnix}:F> (<t:${expireUnix}:R>)\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n*All existing tokens and pipelines remain intact.*`,
+      title: '⏳ Clearance Extended',
+      description: `Extended <@${targetUser}> by **${addLabel}**.\n**New Expiration:** <t:${expireUnix}:F> (<t:${expireUnix}:R>)`,
     }],
   }).catch(() => {});
-
-  return notice(
-    res,
-    COLOR.green,
-    '⏳ Clearance Extended',
-    `Extended <@${targetUser}> by **${addLabel}**.\n**New Expiration:** <t:${expireUnix}:F> (<t:${expireUnix}:R>)`
-  );
 }
 
 export async function handleRevokeAccess(req, res, ctx) {
-  const { user, guildId, options, store, saveStore, ADMIN_ID } = ctx;
-  if (user.id !== ADMIN_ID) return ephemeral(res, '🔑 Access Denied: Administrator privileges required.');
+  const { user, guildId, options, token, store, saveStore, ADMIN_ID } = ctx;
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
 
-  const targetUser = options.find((o) => o.name === 'user').value;
+  const targetUser = options.find((o) => o.name === 'user')?.value;
+  if (!targetUser) return ephemeral(res, '⚠️ Please specify a valid target user.');
+  if (targetUser === ADMIN_ID) return ephemeral(res, '⚠️ Cannot revoke Administrator clearance.');
+
   const reasonOpt = options.find((o) => o.name === 'reason');
   const reason = reasonOpt ? reasonOpt.value : 'Access revoked by the Administrator.';
 
+  res.send({
+    type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+    data: { flags: 64 },
+  });
+
+  // 1. Immediately disconnect any active selfbot Gateway / REST session in memory
+  stopUserClient(targetUser);
+
+  // 2. Wipe access clearance and encrypted token vault (keep store.trials so free trial cannot be re-claimed)
   delete store.access[targetUser];
   delete store.credentials[targetUser];
 
+  // 3. Stop all runners, delete controller card messages, and purge pipelines
   let terminated = 0;
-  for (const [id, c] of Object.entries(store.configs)) {
+  for (const [id, c] of Object.entries(store.configs || {})) {
     if (c.userId === targetUser) {
-      if (c.running) stopRunner(id, store);
-      DiscordRequest(`channels/${c.controllerChannelId}/messages/${c.cardMessageId}`, { method: 'DELETE' }).catch(() => {});
+      if (c.running) stopRunner(id);
+      if (c.controllerChannelId && c.cardMessageId) {
+        DiscordRequest(`channels/${c.controllerChannelId}/messages/${c.cardMessageId}`, { method: 'DELETE' }).catch(() => {});
+      }
       delete store.configs[id];
       terminated++;
     }
   }
+
+  // 4. Cancel and delete any active staggered rollouts for this user
+  for (const [rKey, rSched] of Object.entries(store.staggered || {})) {
+    if (rSched?.userId === targetUser) {
+      clearStaggeredTimer(rKey);
+      delete store.staggered[rKey];
+    }
+  }
+
+  // 5. Purge any pending setup drafts & delete temporary setup channels
+  for (const [draftId, draft] of Object.entries(store.drafts || {})) {
+    if (draft?.userId === targetUser) {
+      delete store.drafts[draftId];
+      DiscordRequest(`channels/${draftId}`, { method: 'DELETE' }).catch(() => {});
+    }
+  }
+
+  if (store.users?.[`${guildId}:${targetUser}`]) {
+    store.users[`${guildId}:${targetUser}`].shareable = false;
+  }
+
   saveStore(store);
+  await flushStore(store).catch(() => {});
 
-  await manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'DELETE').catch(() => {});
-  await manageRole(guildId, targetUser, process.env.MEMBER_ROLE_ID, 'PUT').catch(() => {});
+  // 6. Sync Command Center overview embed + update Discord roles + notify user via DM
+  await Promise.allSettled([
+    syncControllerSummary(guildId, targetUser, store, saveStore),
+    manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'DELETE'),
+    manageRole(guildId, targetUser, process.env.MEMBER_ROLE_ID, 'PUT'),
+    sendDM(targetUser, {
+      embeds: [{
+        color: COLOR.red,
+        title: '🔴 SUBSCRIPTION ACCESS REVOKED',
+        description: `Hello <@${targetUser}>! Your AutomateX subscription access has been deactivated.\n━━━━━━━━━━━━━━━━━━━━━━\n**Reason:** ${reason}\n**Security Action:** All your account token data, active rollouts, and posting configurations have been cleared from the database.\n━━━━━━━━━━━━━━━━━━━━━━\n*AutomateX Admin Security Action*\n<t:${Math.floor(Date.now() / 1000)}:F>`,
+      }],
+    }),
+  ]);
 
-  await sendDM(targetUser, {
+  return editOriginal(token, {
+    content: '',
     embeds: [{
-      color: COLOR.red,
-      title: '🔴 SUBSCRIPTION ACCESS REVOKED',
-      description: `Hello <@${targetUser}>! Your AutomateX subscription access has been deactivated.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Reason:** ${reason}\n**Security Action:** All your account token data, posting configurations, and controller channels have been cleared from the database.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n*AutomateX Admin Security Action*\n<t:${Math.floor(Date.now() / 1000)}:F>`,
+      color: COLOR.green,
+      title: '🗑️ Operator Purged',
+      description: `Operator <@${targetUser}> authorization terminated.\n🛑 **${terminated} pipeline(s) destroyed, active sessions disconnected, and credential vault wiped.**`,
     }],
   }).catch(() => {});
-
-  return notice(
-    res,
-    COLOR.green,
-    '🗑️ Operator Purged',
-    `Operator <@${targetUser}> authorization terminated.\n🛑 **${terminated} pipeline(s) destroyed and credential vault wiped.**`
-  );
 }
