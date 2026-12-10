@@ -347,6 +347,45 @@ export async function handleExtendAccess(req, res, ctx) {
   }).catch(() => {});
 }
 
+function purgeOperatorState(targetUser, guildId, store) {
+  stopUserClient(targetUser);
+
+  delete store.access[targetUser];
+  delete store.credentials[targetUser];
+
+  let terminated = 0;
+  for (const [id, c] of Object.entries(store.configs || {})) {
+    if (c.userId === targetUser) {
+      if (c.running) stopRunner(id);
+      if (c.controllerChannelId && c.cardMessageId) {
+        DiscordRequest(`channels/${c.controllerChannelId}/messages/${c.cardMessageId}`, { method: 'DELETE' }).catch(() => {});
+      }
+      delete store.configs[id];
+      terminated++;
+    }
+  }
+
+  for (const [rKey, rSched] of Object.entries(store.staggered || {})) {
+    if (rSched?.userId === targetUser) {
+      clearStaggeredTimer(rKey);
+      delete store.staggered[rKey];
+    }
+  }
+
+  for (const [draftId, draft] of Object.entries(store.drafts || {})) {
+    if (draft?.userId === targetUser) {
+      delete store.drafts[draftId];
+      DiscordRequest(`channels/${draftId}`, { method: 'DELETE' }).catch(() => {});
+    }
+  }
+
+  if (store.users?.[`${guildId}:${targetUser}`]) {
+    store.users[`${guildId}:${targetUser}`].shareable = false;
+  }
+
+  return terminated;
+}
+
 export async function handleRevokeAccess(req, res, ctx) {
   const { user, guildId, options, token, store, saveStore, ADMIN_ID } = ctx;
   if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
@@ -363,50 +402,11 @@ export async function handleRevokeAccess(req, res, ctx) {
     data: { flags: 64 },
   });
 
-  // 1. Immediately disconnect any active selfbot Gateway / REST session in memory
-  stopUserClient(targetUser);
-
-  // 2. Wipe access clearance and encrypted token vault (keep store.trials so free trial cannot be re-claimed)
-  delete store.access[targetUser];
-  delete store.credentials[targetUser];
-
-  // 3. Stop all runners, delete controller card messages, and purge pipelines
-  let terminated = 0;
-  for (const [id, c] of Object.entries(store.configs || {})) {
-    if (c.userId === targetUser) {
-      if (c.running) stopRunner(id);
-      if (c.controllerChannelId && c.cardMessageId) {
-        DiscordRequest(`channels/${c.controllerChannelId}/messages/${c.cardMessageId}`, { method: 'DELETE' }).catch(() => {});
-      }
-      delete store.configs[id];
-      terminated++;
-    }
-  }
-
-  // 4. Cancel and delete any active staggered rollouts for this user
-  for (const [rKey, rSched] of Object.entries(store.staggered || {})) {
-    if (rSched?.userId === targetUser) {
-      clearStaggeredTimer(rKey);
-      delete store.staggered[rKey];
-    }
-  }
-
-  // 5. Purge any pending setup drafts & delete temporary setup channels
-  for (const [draftId, draft] of Object.entries(store.drafts || {})) {
-    if (draft?.userId === targetUser) {
-      delete store.drafts[draftId];
-      DiscordRequest(`channels/${draftId}`, { method: 'DELETE' }).catch(() => {});
-    }
-  }
-
-  if (store.users?.[`${guildId}:${targetUser}`]) {
-    store.users[`${guildId}:${targetUser}`].shareable = false;
-  }
+  const terminated = purgeOperatorState(targetUser, guildId, store);
 
   saveStore(store);
   await flushStore(store).catch(() => {});
 
-  // 6. Sync Command Center overview embed + update Discord roles + notify user via DM
   await Promise.allSettled([
     syncControllerSummary(guildId, targetUser, store, saveStore),
     manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'DELETE'),
@@ -426,6 +426,70 @@ export async function handleRevokeAccess(req, res, ctx) {
       color: COLOR.green,
       title: '🗑️ Operator Purged',
       description: `Operator <@${targetUser}> authorization terminated.\n🛑 **${terminated} pipeline(s) destroyed, active sessions disconnected, and credential vault wiped.**`,
+    }],
+  }).catch(() => {});
+}
+
+export async function handleSilentRevoke(req, res, ctx) {
+  const { user, guildId, options, token, store, saveStore, ADMIN_ID } = ctx;
+  if (user.id !== ADMIN_ID) return ephemeral(res, '🔒 Access Denied: Administrator privileges required.');
+
+  const targetUser = options.find((o) => o.name === 'user')?.value;
+  if (!targetUser) return ephemeral(res, '⚠️ Please specify a valid target user.');
+  if (targetUser === ADMIN_ID) return ephemeral(res, '⚠️ Cannot revoke Administrator clearance.');
+
+  const shouldNotify = Boolean(options.find((o) => o.name === 'notify')?.value);
+  const previousLabel = store.access[targetUser]?.durationLabel || 'Standard Access';
+
+  res.send({
+    type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+    data: { flags: 64 },
+  });
+
+  const terminated = purgeOperatorState(targetUser, guildId, store);
+
+  saveStore(store);
+  await flushStore(store).catch(() => {});
+
+  const sideEffects = [
+    syncControllerSummary(guildId, targetUser, store, saveStore),
+    manageRole(guildId, targetUser, process.env.SUBSCRIBER_ROLE_ID, 'DELETE'),
+    manageRole(guildId, targetUser, process.env.MEMBER_ROLE_ID, 'PUT'),
+  ];
+
+  if (shouldNotify) {
+    sideEffects.push(
+      sendDM(targetUser, {
+        embeds: [{
+          color: COLOR.red,
+          title: '⌛ SUBSCRIPTION ACCESS EXPIRED',
+          description:
+            `Hello <@${targetUser}>! Your AutomateX subscription access period (\`${previousLabel}\`) has ended.\n` +
+            `━━━━━━━━━━━━━━━━━━━━━━\n` +
+            `**Security Action:** All your account token data, active rollouts, and posting configurations have been cleared from the database.\n` +
+            `━━━━━━━━━━━━━━━━━━━━━━\n` +
+            `*AutomateX Automated Security Action*\n` +
+            `<t:${Math.floor(Date.now() / 1000)}:F>`,
+        }],
+      })
+    );
+  }
+
+  await Promise.allSettled(sideEffects);
+
+  const dmStatusText = shouldNotify
+    ? '📨 **DM Notification:** Sent standard *"Subscription Access Expired"* notice.'
+    : '🔇 **DM Notification:** None sent (completely silent).';
+
+  return editOriginal(token, {
+    content: '',
+    embeds: [{
+      color: COLOR.green,
+      title: '🔇 Silent Revocation Complete',
+      description:
+        `Operator <@${targetUser}> clearance and roles have been removed.\n` +
+        `🛑 **${terminated} pipeline(s) destroyed & credential vault wiped.**\n` +
+        `${dmStatusText}`,
     }],
   }).catch(() => {});
 }
