@@ -223,7 +223,8 @@ export const adminHelpEmbed = (trialDays = 7) => ({
         '• **`/check-access`** — Verify subscription clearance and expiration status of a user.\n' +
         '• **`/grant-access`** — Authorize a user with a specific subscription duration tier.\n' +
         '• **`/extend-access`** — Add extra time to an active user without wiping their setup.\n' +
-        '• **`/revoke-access`** — Terminate clearance, purge credentials, and wipe user pipelines.\n' +
+        '• **`/revoke-access`** — Terminate clearance, purge credentials, and send revocation DM.\n' +
+        '• **`/silent-revoke`** — Revoke access silently or send an *"access expired"* DM.\n' +
         '• **`/copy-controller`** — Use optional `target` parameter to mirror configs onto any user.',
     },
     {
