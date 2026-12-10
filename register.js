@@ -237,7 +237,7 @@ const commands = [
   },
   {
     name: 'silent-revoke',
-    description: '🔇 (Admin) Silently revoke access with an optional "access expired" DM instead of a revocation notice.',
+    description: '🔇 (Admin) Silently revoke access with an optional "access expired" DM.',
     options: [
       { type: 6, name: 'user', description: 'The operator account to revoke', required: true },
       {
