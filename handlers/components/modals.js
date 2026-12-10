@@ -1,13 +1,15 @@
 // handlers/components/modals.js
-import { InteractionResponseType } from 'discord-interactions';
+import { InteractionResponseType, InteractionResponseFlags } from 'discord-interactions';
 import { MAX_PIPELINES_PER_CHANNEL } from '../../config/constants.js';
 import { ephemeral, notYours } from '../../ui/primitives.js';
+import { editOriginal } from '../../utils/discord.js';
 import { encryptCredential, redactToken } from '../../utils/crypto.js';
 import { startRunner } from '../../services/runner.js';
 import { ensureController, syncControllerSummary } from '../../services/controller.js';
+import { stopUserClient } from '../../client-manager.js';
 
 export async function handleModalSubmit(req, res, store, saveStore, lookup, validate, parseDelay, refreshCard, setupPanel) {
-  const { data } = req.body;
+  const { data, token } = req.body;
   const user = req.body.member?.user ?? req.body.user;
   const guildId = req.body.guild_id;
 
@@ -17,7 +19,7 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
 
   if (user.id !== ADMIN_ID) {
     if (!access || (access.expiresAt !== 'permanent' && now > access.expiresAt)) {
-      return ephemeral(res, '🔒 Clearance Required: Your security clearance has expired or been revoked.');
+      return ephemeral(res, '🔐 Clearance Required: Your security clearance has expired or been revoked.');
     }
   }
 
@@ -27,9 +29,15 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
     }
     const values = Object.fromEntries(data.components.flatMap((r) => r.components).map((c) => [c.custom_id, c.value ?? '']));
     const label = (values.label_name || 'default').trim();
-    const rawToken = (values.token_value || '').trim();
+    const rawToken = (values.token_value || '').trim().replace(/^["']+|["']+$/g, '');
     if (!rawToken) return ephemeral(res, '⚠️ Credential payload cannot be blank.');
 
+    res.send({
+      type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+      data: { flags: InteractionResponseFlags.EPHEMERAL },
+    });
+
+    stopUserClient(user.id);
     store.credentials[user.id] = {
       [label]: { encrypted: encryptCredential(rawToken), redacted: redactToken(rawToken), createdAt: Date.now() },
     };
@@ -43,10 +51,9 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
       } catch {}
     }
 
-    return ephemeral(
-      res,
-      `✅ **Credential Secured (1/1 Limit Reached)**: Profile **${label}** encrypted at rest.${controllerNote}`
-    );
+    return editOriginal(token, {
+      content: `✅ **Credential Secured (1/1 Limit Reached)**: Profile **${label}** encrypted at rest.${controllerNote}`,
+    }).catch(() => {});
   }
 
   const [, mode, id, field] = data.custom_id.split(':');

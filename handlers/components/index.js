@@ -9,6 +9,9 @@ import {
   stopAllRunnersForUser,
   stopRunner,
 } from '../../services/runner.js';
+import { purgeExpiredUser } from '../../services/access-cleanup.js';
+import { clearStaggeredTimer } from '../../services/staggered.js';
+import { stopUserClient } from '../../client-manager.js';
 import { handleStoreAction } from './store-actions.js';
 import { handleSetupWizardAction } from './setup-wizard.js';
 import { handleConfirmDeleteAll, handlePipelineAction } from './pipeline-actions.js';
@@ -90,9 +93,21 @@ export async function handleComponent(
 
   if (user.id !== ADMIN_ID) {
     if (!access || (access.expiresAt !== 'permanent' && now > access.expiresAt)) {
+      if (access) {
+        purgeExpiredUser(
+          user.id,
+          access,
+          guildId,
+          store,
+          saveStore,
+          stopRunner,
+          'All registered account tokens, active pipelines, and controller channels have been purged.',
+          clearStaggeredTimer
+        ).catch(() => {});
+      }
       return ephemeral(
         res,
-        '🔒 Clearance Required: Your security clearance has expired or been revoked. You cannot interact with these controls.'
+        '🔐 Clearance Required: Your security clearance has expired or been revoked. You cannot interact with these controls.'
       );
     }
   }
@@ -139,7 +154,7 @@ export async function handleComponent(
     if (sub === 'start_staggered') {
       const hasToken = Object.keys(store.credentials[user.id] || {}).length > 0;
       if (!hasToken) {
-        return ephemeral(res, '🔒 **Authorization Blocked**: Register a session token via `/add-token register` first.');
+        return ephemeral(res, '🔐 **Authorization Blocked**: Register a session token via `/add-token register` first.');
       }
 
       const rolloutKey = `${guildId}:${user.id}`;
@@ -192,7 +207,7 @@ export async function handleComponent(
       return ephemeral(
         res,
         stopped.length || hadRollout
-          ? `⏹️ **Emergency Halt**: Stopped **${stopped.length}** running pipeline(s)${hadRollout ? ' and cancelled the active rollout' : ''}.`
+          ? `⏸️ **Emergency Halt**: Stopped **${stopped.length}** running pipeline(s)${hadRollout ? ' and cancelled the active rollout' : ''}.`
           : 'ℹ️ No pipelines were running.'
       );
     }
@@ -226,6 +241,7 @@ export async function handleComponent(
   if (action === 'cred' && p[0] === 'remove') {
     const label = p[1];
     if (store.credentials[user.id]?.[label]) {
+      stopUserClient(user.id);
       delete store.credentials[user.id][label];
       saveStore(store);
       if (guildId) syncControllerSummary(guildId, user.id, store, saveStore).catch(() => {});

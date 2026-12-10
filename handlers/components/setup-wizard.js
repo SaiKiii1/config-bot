@@ -4,7 +4,7 @@ import { COLOR, MAX_PIPELINES_PER_CHANNEL, getMaxConfigs } from '../../config/co
 import { ephemeral, notYours } from '../../ui/primitives.js';
 import { cardPanel } from '../../ui/panels.js';
 import { DiscordRequest } from '../../utils/discord.js';
-import { syncControllerSummary } from '../../services/controller.js';
+import { ensureController, syncControllerSummary } from '../../services/controller.js';
 
 export async function handleSetupWizardAction(req, res, action, p, ctx) {
   const { user, token, store, saveStore, lookup, modal, setupPanel, editOriginal } = ctx;
@@ -60,9 +60,15 @@ export async function handleSetupWizardAction(req, res, action, p, ctx) {
 
     res.send({ type: InteractionResponseType.DEFERRED_UPDATE_MESSAGE });
     try {
-      const controllerId = store.users[`${d.guildId}:${d.userId}`]?.controllerChannelId;
+      const controllerId = await ensureController(
+        d.guildId,
+        { id: d.userId, username: d.username || user.username },
+        store,
+        saveStore
+      );
       const cfg = {
         userId: d.userId,
+        username: d.username || user.username,
         guildId: d.guildId,
         targetGuildId: d.targetGuildId || null,
         targetGuildName: d.targetGuildName || null,
@@ -74,10 +80,12 @@ export async function handleSetupWizardAction(req, res, action, p, ctx) {
         lastError: null,
         errorHistory: [],
         sent: 0,
+        failed: 0,
         lastSentAt: null,
         startedAt: null,
         controllerChannelId: controllerId,
         cardMessageId: null,
+        cardCreatedAt: Date.now(),
       };
       store.configs[id] = cfg;
       const msg = await DiscordRequest(`channels/${controllerId}/messages`, {

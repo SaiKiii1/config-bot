@@ -1,6 +1,9 @@
 // handlers/commands/index.js
 import { COLOR } from '../../config/constants.js';
 import { ephemeral, notice } from '../../ui/primitives.js';
+import { stopRunner } from '../../services/runner.js';
+import { purgeExpiredUser } from '../../services/access-cleanup.js';
+import { clearStaggeredTimer } from '../../services/staggered.js';
 import {
   handleHelp,
   handleAdminHelp,
@@ -142,13 +145,21 @@ export async function handleCommand(
     const now = Date.now();
     if (!access || (access.expiresAt !== 'permanent' && now > access.expiresAt)) {
       if (access) {
-        delete store.access[user.id];
-        saveStore(store);
+        purgeExpiredUser(
+          user.id,
+          access,
+          guildId,
+          store,
+          saveStore,
+          stopRunner,
+          'All registered account tokens, active pipelines, and controller channels have been purged.',
+          clearStaggeredTimer
+        ).catch(() => {});
       }
       return notice(
         res,
         COLOR.red,
-        '🚫 Clearance Required',
+        '🔐 Clearance Required',
         'You do not have active security clearance to operate this framework. Please contact the administrator.'
       );
     }

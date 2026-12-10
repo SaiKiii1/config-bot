@@ -25,6 +25,11 @@ export async function handleStoreAction(req, res, ctx) {
       });
     }
 
+    res.send({
+      type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+      data: { flags: InteractionResponseFlags.EPHEMERAL },
+    });
+
     const now = Date.now();
     const durationMs = trialDays * 24 * 60 * 60 * 1000;
     const expiresAt = now + durationMs;
@@ -33,34 +38,41 @@ export async function handleStoreAction(req, res, ctx) {
     store.access[user.id] = { grantedAt: now, expiresAt, durationLabel: `${trialDays} Days (Free Trial)` };
     saveStore(store);
 
+    const tasks = [
+      sendDM(user.id, {
+        embeds: [{
+          color: COLOR.green,
+          title: `🎉 ${trialDays}-DAY FREE TRIAL ACTIVATED!`,
+          description: `Congratulations <@${user.id}>! Your one-time ${trialDays}-day free trial has been successfully claimed.\n━━━━━━━━━━━━━━━━━━━━━━━`,
+          fields: [
+            { name: '⏳ Access Expiration', value: `<t:${Math.floor(expiresAt / 1000)}:F> (<t:${Math.floor(expiresAt / 1000)}:R>)`, inline: false },
+            {
+              name: '🚀 NEXT STEPS & SETUP GUIDE',
+              value:
+                '1️⃣ **Register Credential:** Click **🚀 Launch Setup** in the store channel or run `/add-token register` to vault your session token.\n2️⃣ **Provision Pipeline:** Run `/add-config name:MyFirstPost` to open your private setup workspace.\n3️⃣ **Command Center:** Control dispatches and view live metrics in your private controller channel.\n\n💬 *Need assistance? Visit <#1567854828670025748> for rules & policies or open a ticket to contact staff.*',
+              inline: false,
+            },
+          ],
+          footer: { text: `AutomateX • 1-Time ${trialDays}-Day Free Trial System` },
+          timestamp: new Date().toISOString(),
+        }],
+      }),
+    ];
+
     if (guildId) {
-      await manageRole(guildId, user.id, process.env.SUBSCRIBER_ROLE_ID, 'PUT').catch(() => {});
-      await manageRole(guildId, user.id, process.env.MEMBER_ROLE_ID, 'DELETE').catch(() => {});
+      tasks.push(
+        manageRole(guildId, user.id, process.env.SUBSCRIBER_ROLE_ID, 'PUT'),
+        manageRole(guildId, user.id, process.env.MEMBER_ROLE_ID, 'DELETE')
+      );
     }
 
-    await sendDM(user.id, {
-      embeds: [{
-        color: COLOR.green,
-        title: `🎉 ${trialDays}-DAY FREE TRIAL ACTIVATED!`,
-        description: `Congratulations <@${user.id}>! Your one-time ${trialDays}-day free trial has been successfully claimed.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-        fields: [
-          { name: '⏳ Access Expiration', value: `<t:${Math.floor(expiresAt / 1000)}:F> (<t:${Math.floor(expiresAt / 1000)}:R>)`, inline: false },
-          {
-            name: '🚀 NEXT STEPS & SETUP GUIDE',
-            value:
-              '1️⃣ **Register Credential:** Click **🚀 Launch Setup** in the store channel or run `/add-token register` to vault your session token.\n2️⃣ **Provision Pipeline:** Run `/add-config name:MyFirstPost` to open your private setup workspace.\n3️⃣ **Command Center:** Control dispatches and view live metrics in your private controller channel.\n\n💬 *Need assistance? Visit <#1567854828670025748> for rules & policies or open a ticket to contact staff.*',
-            inline: false,
-          },
-        ],
-        footer: { text: `AutomateX • 1-Time ${trialDays}-Day Free Trial System` },
-        timestamp: new Date().toISOString(),
-      }],
-    }).catch(() => {});
+    await Promise.allSettled(tasks);
 
-    return reply(res, {
+    await editOriginal(token, {
       content: '✅ **Free Trial Activated!** Click **🚀 Launch Setup** below to create your Command Center and register your token right away:',
       components: [row(btn('onboard:setup', '🚀 Launch Setup', 1))],
-    });
+    }).catch(() => {});
+    return true;
   }
 
   if (customId === 'store_select_package') {
@@ -129,7 +141,7 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.blurple,
             title: `🎫 ORDER TICKET — ${pkg.name.toUpperCase()}`,
-            description: `Hello <@${user.id}>! Thank you for choosing AutomateX.\n\nYou have selected to purchase **${pkg.name}**.\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+            description: `Hello <@${user.id}>! Thank you for choosing AutomateX.\n\nYou have selected to purchase **${pkg.name}**.\n━━━━━━━━━━━━━━━━━━━━━━━`,
             fields: [
               { name: '📦 Selected Package', value: `\`${pkg.name}\``, inline: true },
               { name: '⚙️ Pipeline Capacity', value: `\`${pkg.configs}\``, inline: true },
@@ -170,7 +182,7 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.green,
             title: '💳 PAYMENT DETAILS & CHECKOUT INSTRUCTIONS',
-            description: '🇵🇭 **GCash QR Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Scan the QR code below** using your GCash app to complete payment.\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Please send a screenshot of the completed transaction receipt here in this channel once paid!*',
+            description: '🇵🇭 **GCash QR Payment**\n━━━━━━━━━━━━━━━━━━━━━━━\n**Scan the QR code below** using your GCash app to complete payment.\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Please send a screenshot of the completed transaction receipt here in this channel once paid!*',
             image: { url: 'https://i.imgur.com/JHVxpgp.png' },
             footer: { text: 'AutomateX Checkout • Instant Staff Verification' },
           }],
@@ -185,7 +197,7 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.green,
             title: '💳 PAYMENT DETAILS & CHECKOUT INSTRUCTIONS',
-            description: '🌐 **PayPal International QR Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Scan the QR code below** using your PayPal app to complete payment.\n**Transfer Mode:** Friends & Family (F&F)\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Please send a screenshot of the payment confirmation here in this channel once sent!*',
+            description: '🌐 **PayPal International QR Payment**\n━━━━━━━━━━━━━━━━━━━━━━━\n**Scan the QR code below** using your PayPal app to complete payment.\n**Transfer Mode:** Friends & Family (F&F)\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Please send a screenshot of the payment confirmation here in this channel once sent!*',
             image: { url: 'https://i.imgur.com/XjZL7id.png' },
             footer: { text: 'AutomateX Checkout • Instant Staff Verification' },
           }],
@@ -200,7 +212,7 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.blurple,
             title: '💳 PAYMENT DETAILS & CHECKOUT INSTRUCTIONS',
-            description: '🏦 **Wise International Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Please wait for assistance from our admins.**\nAn administrator will respond in this ticket shortly to provide Wise payment details and assist you with your transfer.\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Thank you for your patience!*',
+            description: '🏦 **Wise International Payment**\n━━━━━━━━━━━━━━━━━━━━━━━\n**Please wait for assistance from our admins.**\nAn administrator will respond in this ticket shortly to provide Wise payment details and assist you with your transfer.\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Thank you for your patience!*',
             footer: { text: 'AutomateX Checkout • Admin Assistance Required' },
           }],
         },
@@ -214,7 +226,7 @@ export async function handleStoreAction(req, res, ctx) {
           embeds: [{
             color: COLOR.blurple,
             title: '💳 PAYMENT DETAILS & CHECKOUT INSTRUCTIONS',
-            description: '💎 **Growtopia Diamond Locks (DLs) Payment**\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n**Please wait for assistance from our admins.**\nAn administrator will join this ticket shortly to provide the World Name, trade details, or meet you in-game.\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Thank you for your patience!*',
+            description: '💎 **Growtopia Diamond Locks (DLs) Payment**\n━━━━━━━━━━━━━━━━━━━━━━━\n**Please wait for assistance from our admins.**\nAn administrator will join this ticket shortly to provide the World Name, trade details, or meet you in-game.\n\n📋 **Reminder:** Please ensure you have read our server rules (<#1567187360733601833>) and terms of service (<#1567854828670025748>) before proceeding.\n\n💬 *Thank you for your patience!*',
             footer: { text: 'AutomateX Checkout • Admin Assistance Required' },
           }],
         },

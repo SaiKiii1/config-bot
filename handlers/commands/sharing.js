@@ -63,7 +63,7 @@ export async function handleCopyController(req, res, ctx) {
     return notice(
       res,
       COLOR.red,
-      '🚫 Sharing Restricted',
+      '🔐 Sharing Restricted',
       `Operator <@${sourceUser}> has not made their controller templates shareable. They must run \`/allow-copy-config\` first to permit mirroring.`
     );
   }
@@ -112,6 +112,8 @@ export async function handleCopyController(req, res, ctx) {
         userId: targetUser,
         username: targetUsername,
         guildId,
+        targetGuildId: cfg.targetGuildId || null,
+        targetGuildName: cfg.targetGuildName || null,
         controllerChannelId: targetControllerId,
         cardMessageId: null,
         name: cfg.name,
@@ -124,6 +126,7 @@ export async function handleCopyController(req, res, ctx) {
         failed: 0,
         lastSentAt: null,
         lastError: null,
+        errorHistory: [],
         createdAt: Date.now(),
       };
       clonedCount++;
@@ -137,7 +140,7 @@ export async function handleCopyController(req, res, ctx) {
       embeds: [{
         color: COLOR.green,
         title: '✅ Controller Cloned Successfully',
-        description: `Successfully mirrored **${clonedCount}** configuration pipeline(s) from <@${sourceUser}> to <@${targetUser}>.\n\n📂 **Target Command Center:** <#${targetControllerId}>\n🔒 *Note: All cloned pipelines default to a paused state for safety.*`,
+        description: `Successfully mirrored **${clonedCount}** configuration pipeline(s) from <@${sourceUser}> to <@${targetUser}>.\n\n📋 **Target Command Center:** <#${targetControllerId}>\n🔒 *Note: All cloned pipelines default to a paused state for safety.*`,
         timestamp: new Date().toISOString(),
       }],
     });
