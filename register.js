@@ -4,7 +4,7 @@ import { DiscordRequest } from './utils.js';
 
 const commands = [
   { name: 'help', description: '🛡️ Show Command Center framework documentation.' },
-  { name: 'admin-help', description: '🔑 (Admin) View administrator commands and management tools.' },
+  { name: 'admin-help', description: '🔒 (Admin) View administrator commands and management tools.' },
   { name: 'status', description: '🟢 View system telemetry, rollout progress, and security status.' },
   { name: 'diagnose', description: '🩺 Run a health check on your token, controller channel, and failing pipelines.' },
   {
@@ -41,7 +41,7 @@ const commands = [
         required: false,
         choices: [
           { name: '🎲 Random (Recommended)', value: 'random' },
-          { name: '⬇️ Top to Bottom', value: 'top_to_bottom' },
+          { name: '⬆️ Top to Bottom', value: 'top_to_bottom' },
         ],
       },
     ],
@@ -235,7 +235,20 @@ const commands = [
       { type: 3, name: 'reason', description: 'Optional revocation reason', required: false },
     ],
   },
-  { name: 'terms-of-service', description: '📜 (Admin) Publish the official AutomateX Terms of Service.' },
+  {
+    name: 'silent-revoke',
+    description: '🔇 (Admin) Silently revoke access with an optional "access expired" DM instead of a revocation notice.',
+    options: [
+      { type: 6, name: 'user', description: 'The operator account to revoke', required: true },
+      {
+        type: 5, // BOOLEAN
+        name: 'notify',
+        description: 'Send an "access expired" DM to the user? (Defaults to False / silent)',
+        required: false,
+      },
+    ],
+  },
+  { name: 'terms-of-service', description: '📋 (Admin) Publish the official AutomateX Terms of Service.' },
 ];
 
 (async () => {
