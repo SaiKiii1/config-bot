@@ -2,6 +2,7 @@
 import { InteractionResponseType, InteractionResponseFlags } from 'discord-interactions';
 import { MAX_PIPELINES_PER_CHANNEL } from '../../config/constants.js';
 import { ephemeral, notYours } from '../../ui/primitives.js';
+import { cardPanel } from '../../ui/panels.js';
 import { editOriginal } from '../../utils/discord.js';
 import { encryptCredential, redactToken } from '../../utils/crypto.js';
 import { startRunner } from '../../services/runner.js';
@@ -19,7 +20,7 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
 
   if (user.id !== ADMIN_ID) {
     if (!access || (access.expiresAt !== 'permanent' && now > access.expiresAt)) {
-      return ephemeral(res, '🔐 Clearance Required: Your security clearance has expired or been revoked.');
+      return ephemeral(res, '🔒 Clearance Required: Your security clearance has expired or been revoked.');
     }
   }
 
@@ -99,6 +100,5 @@ export async function handleModalSubmit(req, res, store, saveStore, lookup, vali
     target.lastError = null;
     syncControllerSummary(target.guildId, user.id, store, saveStore).catch(() => {});
   }
-  refreshCard(id).catch(() => {});
-  return ephemeral(res, '✅ **Telemetry Updated**: Controller card synchronized.');
+  return res.send({ type: InteractionResponseType.UPDATE_MESSAGE, data: cardPanel(id, target) });
 }
