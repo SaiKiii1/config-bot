@@ -10,7 +10,7 @@ export const COLOR = {
 
 export const MAX_OPEN_SETUPS = 3;
 export const MAX_PIPELINES_PER_CHANNEL = 2;
-export const AUTO_SYNC_INTERVAL_MS = 7 * 60 * 1000;
+export const AUTO_SYNC_INTERVAL_MS = 10 * 1000;
 export const TELEMETRY_EDIT_INTERVAL_MS = 1300;
 export const DEFAULT_STAGGER_SEC = 20;
 
