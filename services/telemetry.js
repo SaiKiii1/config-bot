@@ -63,8 +63,25 @@ export function createTelemetry(store, save) {
               nextDelay = Math.max(15000, Math.ceil(retrySec * 1000));
               console.warn(`[Telemetry] Global rate limit active; pausing queue for ${nextDelay}ms.`);
             } else if (hitEditLimit) {
-              cardCooldownUntil.set(c.cardMessageId, Date.now() + EDIT_30046_COOLDOWN_MS);
-              console.log(`[Telemetry] Card ${id} hit 1h edit rate limit (30046); cooling down 15m.`);
+              const oldMsgId = c.cardMessageId;
+              cardCooldownUntil.set(oldMsgId, Date.now() + EDIT_30046_COOLDOWN_MS);
+              try {
+                const replacement = await DiscordRequest(`channels/${c.controllerChannelId}/messages`, {
+                  method: 'POST',
+                  body: cardPanel(id, c),
+                });
+                c.cardMessageId = replacement.id;
+                c.cardCreatedAt = Date.now();
+                lastCardEditAt.set(id, Date.now());
+                cardCooldownUntil.delete(oldMsgId);
+                if (save) save();
+                DiscordRequest(`channels/${c.controllerChannelId}/messages/${oldMsgId}`, {
+                  method: 'DELETE',
+                }).catch(() => {});
+                console.log(`[Telemetry] Rotated card ${id} after 1h edit limit (30046).`);
+              } catch {
+                console.log(`[Telemetry] Card ${id} hit 1h edit rate limit (30046); cooling down 15m.`);
+              }
             } else if (missingMsg) {
               cardCooldownUntil.delete(c.cardMessageId);
               c.cardMessageId = null;
