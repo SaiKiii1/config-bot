@@ -107,9 +107,13 @@ export async function handleSetupWizardAction(req, res, action, p, ctx) {
         components: [],
       });
       setTimeout(() => DiscordRequest(`channels/${id}`, { method: 'DELETE' }).catch(() => {}), 5000);
-    } catch {
+    } catch (err) {
+      console.error(`[Setup Confirm Fault] Pipeline ${id} (user ${d.userId}):`, err);
       delete store.configs[id];
-      await editOriginal(token, { ...setupPanel(id, d), content: '⚠️ Initialization fault encountered.' }).catch(() => {});
+      await editOriginal(token, {
+        ...setupPanel(id, d),
+        content: `⚠️ Initialization fault encountered: \`${String(err?.message || 'Unknown error').slice(0, 120)}\``,
+      }).catch(() => {});
     }
     return true;
   }
