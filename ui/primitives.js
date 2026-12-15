@@ -10,8 +10,21 @@ export const btn = (custom_id, label, style = 2, disabled = false) => ({
   disabled,
 });
 
-export const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-export const quote = (t) => clip(t.split('\n').map((l) => `> ${l}`).join('\n'), 1024);
+export const clip = (s, n) => {
+  const str = String(s ?? '');
+  if (str.length <= n) return str;
+  return `${str.slice(0, Math.max(0, n - 1)).replace(/[\uD800-\uDBFF]$/, '')}…`;
+};
+
+export const quote = (t, max = 1024) =>
+  clip(
+    String(t ?? '')
+      .split('\n')
+      .map((l) => `> ${l}`)
+      .join('\n'),
+    max
+  );
+
 export const unix = (ms) => Math.floor(ms / 1000);
 
 export function fmtDelay(s) {
