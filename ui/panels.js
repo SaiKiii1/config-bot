@@ -70,7 +70,7 @@ export function cardPanel(id, c) {
         { name: '⏳ NEXT RUN', value: nextRunText, inline: true },
         { name: '❌ FAILED', value: `\`${c.failed ?? 0}\``, inline: true },
         ...(hasError ? [{ name: '⚠️ Error Alert', value: `Last dispatch failed: ${c.lastError}` }] : []),
-        { name: '💬 Current Payload', value: `${lineCount} lines · ${c.sent ?? 0} posts sent\n${quote(c.text)}` },
+        { name: '💬 Current Payload', value: `${lineCount} lines · ${c.sent ?? 0} posts sent\n${quote(c.text, 950)}` },
       ],
       footer: { text: 'Row 1 runs, pauses or tests. Row 2 edits the message, channel or interval.\nAutomateX Controller • Updated just now' },
       timestamp: new Date().toISOString(),
